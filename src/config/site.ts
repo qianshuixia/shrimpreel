@@ -18,6 +18,9 @@ export const site = {
   keyword: 'Neon Shuffle',
   brandName: 'Neon Shuffle AI',
   logoMark: 'NS',
+  // 可选：站点自定义图形 Logo（如 '/logo.svg'）和 iOS 桌面图标（如 '/apple-touch-icon.png'）；留空时退回字母块 logoMark
+  logoImage: null as string | null,
+  appleTouchIcon: null as string | null,
   domain: 'example.com',
   supportEmail: 'support@example.com',
   // 社媒平台名称（用于 “Viral on TikTok” 之类标签）

@@ -16,6 +16,18 @@ export function LocalLink({ to, children, ...rest }: Omit<ComponentProps<'a'>, '
 }
 
 export function LogoMark({ className = 'size-9 text-sm' }: { className?: string }) {
+  if (site.logoImage) {
+    return (
+      <img
+        src={site.logoImage}
+        alt=""
+        aria-hidden
+        width={36}
+        height={36}
+        className={`shrink-0 object-contain drop-shadow-sm ${className}`}
+      />
+    )
+  }
   return (
     <span
       aria-hidden

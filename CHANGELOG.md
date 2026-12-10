@@ -4,6 +4,19 @@ Notable changes to the template. Derived sites pick them up with `git merge` fro
 
 中文说明在每条下方。
 
+## 2026-12-10
+
+### Added: optional custom logo image and Apple touch icon
+
+- `src/config/site.ts` adds optional `logoImage` and `appleTouchIcon` fields (both default to `null`). When `logoImage` is set (for example `'/logo.svg'`), `LogoMark` renders the image instead of the monogram badge, and JSON-LD `Organization.logo` / `Article.publisher.logo` point to it. When `appleTouchIcon` is set (for example `'/apple-touch-icon.png'`), `__root.tsx` emits `<link rel="apple-touch-icon">`. Leaving both `null` keeps the existing monogram behavior unchanged.
+
+Upgrading a site: merge upstream; nothing required unless you want a custom logo image. To enable it, add your icon files under `public/` and set `logoImage` / `appleTouchIcon` in `src/config/site.ts`.
+
+新增：可选自定义图形 Logo 与 Apple Touch Icon。
+- `src/config/site.ts` 新增可选的 `logoImage` 和 `appleTouchIcon` 字段（默认均为 `null`）。配置 `logoImage`（例如 `'/logo.svg'`）后，`LogoMark` 会渲染该图标而非字母块，JSON-LD 的组织与发布者 `logo` 也会同步指向该路径；配置 `appleTouchIcon`（例如 `'/apple-touch-icon.png'`）后，`__root.tsx` 会输出对应的 `<link rel="apple-touch-icon">`。两项留空时完全保持原有字母块表现。
+
+站点升级：合并 upstream 即可，不需要改别的。如需启用自定义图形 Logo，把图标放到 `public/` 并在 `src/config/site.ts` 填写 `logoImage` / `appleTouchIcon`。
+
 ## 2026-11-22
 
 ### Changed: costume styles can share source videos

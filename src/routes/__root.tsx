@@ -66,6 +66,7 @@ export const Route = createRootRoute({
     links: [
       { rel: 'stylesheet', href: css },
       { rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' },
+      ...(site.appleTouchIcon ? [{ rel: 'apple-touch-icon', href: site.appleTouchIcon }] : []),
       // holiday 的标题字体是 font-display: optional，不预加载的话首次访问基本赶不上首次渲染
       ...(site.theme === 'holiday'
         ? [{ rel: 'preload', href: holidayFont, as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' as const }]

@@ -17,7 +17,7 @@ function organization() {
     '@id': ORG_ID,
     name: site.brandName,
     url: absoluteUrl('/'),
-    logo: absoluteUrl('/favicon.svg'),
+    logo: absoluteUrl(site.logoImage ?? '/favicon.svg'),
     email: site.supportEmail,
     ...(site.seo.sameAs.length ? { sameAs: site.seo.sameAs } : {}),
   }
@@ -102,7 +102,7 @@ export function articleJsonLd(
     dateModified: article.updatedAt,
     image: [absoluteUrl(article.cover ?? site.ogImage)],
     author: publisherRef,
-    publisher: { ...publisherRef, logo: { '@type': 'ImageObject', url: absoluteUrl('/favicon.svg') } },
+    publisher: { ...publisherRef, logo: { '@type': 'ImageObject', url: absoluteUrl(site.logoImage ?? '/favicon.svg') } },
     mainEntityOfPage: absoluteUrl(localePath(locale, path)),
   }
 }
