@@ -68,7 +68,7 @@
   - Windows 原生 42 项检查通过，包括篡改检测、特殊字符水印、并发 503 和未配置证书时拒绝。
   - 性能和成本：720p 10 秒约 3.2 CPU 秒；每 1000 个任务 $0.13–0.41。
   - 报告和工件在 `.tmp/postprocess/`（`report.md`）。
-  - Docker 镜像没有构建过，因为本机 Docker 引擎缺 Virtual Machine Platform；Worker 侧尚未接入。
+  - Docker 镜像没有构建过，因为本机 Docker 引擎缺 Virtual Machine Platform。Worker 已支持可选调用 Cloud Run 服务：配置 `POSTPROCESS_URL` 与 `POSTPROCESS_AUTH_TOKEN` 后处理不超过 24 MiB 的缓冲成片，失败时保留现有 XMP 兜底路径；大成片仍走 R2 流式路径。需要在部署容器前完成端到端验收。
 - workers.dev 预发配置保留但不使用（模板不上线），没有创建资源：
   - 配置文件 `wrangler.staging.jsonc`，用 `APP_ENV=staging` 运行，用法见 README 的“模板预发”。
   - `vite build --mode staging` 加 `wrangler deploy --dry-run` 已确认读取 staging 配置，绑定全部指向 `-staging` 资源。
@@ -334,7 +334,7 @@
    - 线上真实付款和真实生成未验证（支付只在 Dodo、Waffo 沙盒跑过）。
    - 运行 `npm run seo:check -- --base https://<domain> --production` 和 `/seo-audit https://<domain>`（含 Core Web Vitals）。
 2. P0 剩余项：
-   - C2PA 加成片内烧录水印（XMP 元数据和验证页已完成，这一项补上签名和水印两层）：本地技术验证已完成。接下来在 Docker 里实测，再接入 Worker（`POSTPROCESS_PROVIDER`，默认关闭，因为开启后 deploy 需要 Docker 和 Workers Paid）；生产签名证书见 [docs/SAAS_VIDEO_FEATURES.md](docs/SAAS_VIDEO_FEATURES.md) 的 P0-1。
+   - C2PA 签名与容器处理：Worker 可选调用 Cloud Run 给缓冲成片加签，并生成预览与封面；大成片仍沿用流式存储和 XMP 写入。容器镜像和真实 Cloud Run 联调仍待完成，接入默认关闭。生产签名证书见 [docs/SAAS_VIDEO_FEATURES.md](docs/SAAS_VIDEO_FEATURES.md) 的 P0-1。
    - 未成年人和名人检测：OpenAI 的图片类别不覆盖这两类。
 3. P1：
    - 首单转化：2026-10-25 定为不做免费生成（成本高、易被刷），改用站点层的单条积分包和生成器就地购买（见 #36）；带水印的免费试用不再计划。

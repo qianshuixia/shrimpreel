@@ -164,6 +164,14 @@ describe('checkConfig', () => {
     expect(keys(ready({ ...noKey, vars: { APP_ENV: 'staging' } }))).not.toContain('warn:RESEND_API_KEY')
     expect(keys(ready({ ...noKey, vars: { EMAIL_FROM: '' } }))).toEqual(['warn:EMAIL_FROM'])
   })
+
+  it('Cloud Run 后处理地址与共享令牌必须同时配置', () => {
+    expect(keys(ready({ secrets: { POSTPROCESS_URL: 'https://postprocess.example.run.app' } }))).toEqual(['error:POSTPROCESS_AUTH_TOKEN'])
+    expect(keys(ready({ secrets: { POSTPROCESS_AUTH_TOKEN: 'token' } }))).toEqual(['error:POSTPROCESS_URL'])
+    expect(keys(ready({ secrets: { POSTPROCESS_URL: true, POSTPROCESS_AUTH_TOKEN: true } }))).toEqual([])
+    expect(keys(ready({ secrets: { POSTPROCESS_URL: 'http://postprocess.example.run.app', POSTPROCESS_AUTH_TOKEN: 'token' } }))).toEqual(['error:POSTPROCESS_URL'])
+    expect(keys(ready({ secrets: { POSTPROCESS_URL: 'https://user:password@postprocess.example.run.app', POSTPROCESS_AUTH_TOKEN: 'token' } }))).toEqual(['error:POSTPROCESS_URL'])
+  })
 })
 
 describe('doctor', () => {

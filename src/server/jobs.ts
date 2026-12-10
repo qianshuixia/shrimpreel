@@ -12,7 +12,9 @@ import { getVideoProvider } from './video'
 import { videoModelName } from './video/model-name'
 import { VideoProviderError } from './video/types'
 import { muxStyleMusicBytes } from './music'
+import { callPostprocessService, resolvePostprocessConfig } from './postprocess-client'
 import { appendXmpToBytes, tagOutputWithXmp } from './xmp'
+import { buildXmpBox, buildXmpPacket } from '#/lib/xmp'
 
 const JOB_TIMEOUT_MINUTES = 45
 // 成片大小上限：带 Content-Length 且超缓冲上限时直接流式写入 R2，不占 Worker 内存；没带时最多读 24 MB（128 MB Isolate 红线）
@@ -351,7 +353,31 @@ async function pollGeneration(env: Env, generation: GenerationRow) {
 
   if (buffered) {
     if (musicFile) buffered = (await muxStyleMusicBytes(env.MEDIA, buffered, musicFile, generation.id)).bytes
-    if (xmpFields) buffered = (await appendXmpToBytes(buffered, xmpFields)).bytes
+    const ppConfig = buffered.byteLength <= MAX_BUFFERED_OUTPUT_BYTES ? resolvePostprocessConfig(env) : null
+    if (ppConfig) {
+      const xmpBox = xmpFields ? buildXmpBox(buildXmpPacket(xmpFields)) : undefined
+      try {
+        const ppOut = await callPostprocessService({
+          baseUrl: ppConfig.baseUrl,
+          authToken: ppConfig.authToken,
+          video: buffered,
+          title: `${generation.id}.mp4`,
+          generator: site.brandName,
+          model: videoModelName(generation.provider),
+          xmpBox,
+          timeoutMs: 90_000,
+        })
+        buffered = ppOut.video
+      } catch (err) {
+        console.warn('postprocess fallback to local xmp', {
+          generationId: generation.id,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        if (xmpFields) buffered = (await appendXmpToBytes(buffered, xmpFields)).bytes
+      }
+    } else {
+      if (xmpFields) buffered = (await appendXmpToBytes(buffered, xmpFields)).bytes
+    }
     await env.MEDIA.put(outputKey, buffered, { httpMetadata: { contentType: VIDEO_CONTENT_TYPE } })
     buffered = null
   }

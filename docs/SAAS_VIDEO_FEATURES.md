@@ -17,7 +17,7 @@ P0 已完成（2026-10-20）：AI 可见标识、举报下架、上传图片审�
 **状态**：部分完成。
 - 已做：播放器上的可见角标和分享提示；下载文件名带 `ai-video` 和视频 ID。
 - 技术验证已在本地完成（2026-10-20）：`containers/postprocess/` 一次处理同时完成烧录水印、C2PA 签名、封面和预览片段；Windows 原生 42 项检查通过。报告在 `.tmp/postprocess/report.md`（只在作者本机，`.tmp/` 不进仓库）。
-- 未做：Docker 镜像和 Containers 实机运行、Worker 集成、生产签名证书。
+- 未做：Docker 镜像和 Cloud Run 实机运行、生产签名证书。Worker 已可选调用 Cloud Run，仍需完成真实服务联调。
 
 - **为什么**：
   - 欧盟 AI Act 第 50 条的透明度义务从 2026-08-02 起执行。生成式系统的提供者要对合成的图片、视频等做机器可读标记，部署者要对 deepfake 做标注；面向公众的互联网内容可能落入适用范围。
@@ -26,11 +26,11 @@ P0 已完成（2026-10-20）：AI 可见标识、举报下架、上传图片审�
 - **怎么做**：
   - 播放器和下载文件加可见的“AI generated”角标。
   - 成片写入 C2PA Content Credentials：`c2pa.created` 动作，`digitalSourceType` 取 `trainedAlgorithmicMedia`。MP4 原生支持 C2PA manifest。
-  - 签名工具 c2patool / c2pa-rs 是 Rust CLI，不适合直接跑在 Worker 里。可以放到 Cloudflare Containers（2026-04-13 GA，需要 Workers Paid），由队列消费者调用。
+  - 签名工具 c2patool / c2pa-rs 是 Rust CLI，不适合直接跑在 Worker 里。当前 `containers/postprocess/` 可部署到 Cloud Run，Worker 队列消费者可选调用它处理缓冲成片。
   - 签名证书：信任列表上的 CA（截至 2026-04 有 DigiCert、SSL.com、Tauth Labs、Trufo）只给通过 C2PA Conformance Program 的生成器产品签发证书。通过之前可用自有证书签名，标记机器可读、防篡改有效，但验证器会提示签发者不受信任。
   - 成本：每 1000 个任务约 $0.13–0.41，含 `sleepAfter` 空闲计费。
   - 还没用真实 fal 输出验证过 MP4 兼容性，目前只测了 seed 模板和合成视频。
-  - 模板现在默认写 XMP 元数据层：Worker 在成片末尾追加一个 XMP `uuid` box（`DigitalSourceType = trainedAlgorithmicMedia`、站点品牌、模型、创建时间、生成 id、验证链接，不含用户信息），免费检测工具是 `/verify` 页（浏览器里读文件，不上传）。C2PA 签名与烧录水印仍是 `containers/postprocess/` 的可选路径（需 Workers Paid + Containers）。XMP 在重新压缩或平台转码后会丢失，C2PA 同样会随转码丢失，二者都不防篡改。
+  - 模板默认由 Worker 在成片末尾追加 XMP `uuid` box（`DigitalSourceType = trainedAlgorithmicMedia`、站点品牌、模型、创建时间、生成 id、验证链接，不含用户信息），免费检测工具是 `/verify` 页（浏览器里读文件，不上传）。配置 `POSTPROCESS_URL` 与 `POSTPROCESS_AUTH_TOKEN` 后，Worker 还会调用 `containers/postprocess/` 部署的 Cloud Run 服务给缓冲成片加 C2PA 签名，并生成预览和封面；服务调用失败时退回默认 XMP 路径，大成片继续走 R2 流式存储。当前 Worker 不请求烧录水印。XMP 在重新压缩或平台转码后会丢失，C2PA 同样会随转码丢失，二者都不防篡改。
 - **来源**：
   - [EU Code of Practice on AI-generated content](https://digital-strategy.ec.europa.eu/en/policies/code-practice-ai-generated-content)
   - [Reed Smith：第 50 条指南与 Code of Practice](https://www.reedsmith.com/our-insights/blogs/viewpoints/102nbz0/transparency-obligations-for-ai-generated-content-the-code-of-practice-adequacy/)
@@ -171,7 +171,7 @@ P0 已完成（2026-10-20）：AI 可见标识、举报下架、上传图片审�
 - **怎么做**：
   - 用 Media Transformations 从 R2 里的成片截封面帧、切几秒预览，或转成低码率。
   - 限制：输入小于 100MB、时长不超过 10 分钟。计费为每月前 5000 次免费，之后每 1000 次 $0.5。
-  - 如果启用了 Containers 后处理，封面（原尺寸 jpg）和 3 秒预览（无声、长边 480）在同一次 ffmpeg 里已经产出，不需要再调用 Media Transformations。
+  - 如果启用了 Cloud Run 后处理，封面（原尺寸 jpg）和 3 秒预览（无声、长边 480）在同一次 ffmpeg 里已经产出，不需要再调用 Media Transformations。
   - 分享页必须由用户主动公开，并且要在 P0-2 的举报下架流程上线之后再做。
 - **来源**：
   - [Media Transformations](https://developers.cloudflare.com/stream/transform-videos/)

@@ -24,3 +24,6 @@ TURNSTILE_SECRET_KEY=
 PAYMENT_NOTIFY_WEBHOOK_URL=
 # Resend 发信（可选）：配了且 vars.EMAIL_FROM 非空时，交易邮件改走 Resend（免费档每月 3000 封、每天 100 封），发件域名要先在 Resend 验证；不配则用 send_email binding
 RESEND_API_KEY=
+# Cloud Run 视频后处理（可选）：同时设置 URL 和 token 才启用，过期时间见 wrangler.jsonc 的 POSTPROCESS_EXPIRES_AT
+POSTPROCESS_URL=
+POSTPROCESS_AUTH_TOKEN=

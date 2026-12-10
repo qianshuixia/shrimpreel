@@ -194,6 +194,23 @@ export function checkConfig(input: ConfigInput): ConfigIssue[] {
     }
   }
 
+  const postprocessUrl = input.secrets.POSTPROCESS_URL === true || Boolean(text(input.secrets.POSTPROCESS_URL as string | undefined))
+  const postprocessToken = input.secrets.POSTPROCESS_AUTH_TOKEN === true || Boolean(text(input.secrets.POSTPROCESS_AUTH_TOKEN as string | undefined))
+  if (postprocessUrl !== postprocessToken) {
+    error(
+      postprocessUrl ? 'POSTPROCESS_AUTH_TOKEN' : 'POSTPROCESS_URL',
+      'Cloud Run 后处理需要同时配置 POSTPROCESS_URL 和 POSTPROCESS_AUTH_TOKEN，或同时留空',
+    )
+  }
+  if (typeof input.secrets.POSTPROCESS_URL === 'string' && text(input.secrets.POSTPROCESS_URL)) {
+    try {
+      const url = new URL(text(input.secrets.POSTPROCESS_URL))
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error('invalid postprocess URL')
+    } catch {
+      error('POSTPROCESS_URL', 'POSTPROCESS_URL 必须是有效的 HTTPS 服务地址')
+    }
+  }
+
   const admins = vars('ADMIN_EMAILS')
     .split(',')
     .map((email) => email.trim().toLowerCase())

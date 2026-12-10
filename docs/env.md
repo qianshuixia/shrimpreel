@@ -31,6 +31,7 @@
 | `OUTPUT_MODERATION` | `frames`、`off`、`mock` | 否（缺省按 `off`） | 成片输出审核：成片存进 R2 后、标记 `succeeded` 前，用 Cloudflare Media Transformations 抽 3 帧（1 秒、中点、80% 处，不足 3 秒只取中点；长边缩到 768）逐帧交给 `MODERATION_PROVIDER`，任一帧不通过就删掉成片、判失败并退积分（`error_code = output_moderation_rejected`）；审核服务不可用时抛错交给队列重试。`off` 不审核，`MODERATION_PROVIDER` 不是 `none` 时检查给出警告；`MODERATION_PROVIDER=none` 时 `frames` 也不审核（日志警告）。`mock` 只在非 production 可用，按生成请求的 `mockOutcome: 'output_reject'` 判拒（本地 dev 和 e2e 用）。**`frames` 需要绑定**：在 `wrangler.jsonc`（预发还有 `wrangler.staging.jsonc`）加 `"media": { "binding": "MEDIA_TRANSFORM" }`（绑定名不能用 `MEDIA`，已被 R2 占用）。模板默认不声明：Media 绑定在本地 dev 只有 remote 模式，每次启动都会连 Cloudflare（要登录、可能计费），没有凭据的 CI 起不来。`frames` 但没绑定时检查报错。输入限制：成片小于 100 MB、不超过 10 分钟，见 [官方文档](https://developers.cloudflare.com/stream/transform-videos/bindings/) |
 | `GOOGLE_CLIENT_ID` | OAuth Client ID | 是 | 站点只有 Google 登录，留空就没人能登录 |
 | `UMAMI_ORIGIN` | 不带路径的 https 地址，如 `https://umami.example.com` | 否 | Umami 实例地址，留空则不代理。只在 Worker 端使用（`/s/script.js`、`/s/api/send` 同域代理），不进前端，页面源码里看不到实例域名；格式不对时检查给出警告。实例要带 GeoLite2 数据库（Vercel 上部署时设 `BUILD_GEO=1` 再重新部署）：代理把访客 IP 放进 `payload.ip`，Umami 据此查国家，没有数据库会返回 500。只有 `APP_ENV=production` 才转发上报和取脚本（其它环境 `/s/script.js` 返回空 JS），`/admin` 页面不转发 |
+| `POSTPROCESS_EXPIRES_AT` | ISO 8601 时间，如 `2027-02-13T00:00:00Z` | 否 | 可选的 Cloud Run 后处理到期时间。到期或格式无效时 Worker 会跳过后处理，继续用原有的本地 XMP 路径 |
 | `TURNSTILE_SITE_KEY` | 站点密钥 | 否 | 留空则留言和举报表单不做人机校验，检查时给出警告 |
 | `ADMIN_EMAILS` | 逗号分隔的邮箱 | 是 | 这些邮箱登录时自动成为管理员，同时接收举报、留言提醒和系统告警。从列表里删掉不会撤销管理员角色 |
 | `EMAIL_FROM` | 发件地址 | 否 | 域名要先在 Cloudflare Email Service 完成 Onboard（配了 `RESEND_API_KEY` 时改为在 Resend 验证）。留空则不发信，后台“邮件”页记为 skipped |
@@ -51,6 +52,7 @@
 | `TURNSTILE_SECRET_KEY` | 配了 `TURNSTILE_SITE_KEY` | 同上 |
 | `PAYMENT_NOTIFY_WEBHOOK_URL` | 可选 | 每笔订单首次入账（含后台补单）时往聊天群发一条付款消息：金额、套餐、积分、来源和订单号。按域名识别：Telegram 填 `https://api.telegram.org/bot<token>/sendMessage?chat_id=<id>`；飞书 / Lark 填自定义机器人地址（不要开“签名校验”，可以用关键词“新付款”）；Discord 填频道 webhook；其他地址（如 Slack Incoming Webhook）发 `{"text": ...}`。发送失败只记日志，不影响入账。也会收到运维告警（健康检查、备份失败、视频服务商余额低于 10 美元；同一类告警每 6 小时最多一条），飞书关键词建议同时加“告警”。地址里带 token，所以放 secret。可选 secret，类型声明在 `src/env.d.ts` |
 | `RESEND_API_KEY` | 可选 | 配了且 `EMAIL_FROM` 非空时，全部交易邮件改走 [Resend](https://resend.com/)（`POST /emails`），不再用 `send_email` binding；不配则行为不变。Workers Free 上 Email Service 只能发给 Cloudflare 里已验证的地址，Resend 免费档（每月 3000 封、每天 100 封）可以发给用户。发件域名要先在 Resend 的 Domains 验证，后台“测试连接”会注明走的是哪个渠道。可选 secret，类型声明在 `src/env.d.ts` |
+| `POSTPROCESS_URL`、`POSTPROCESS_AUTH_TOKEN` | 同时启用 Cloud Run 后处理时 | 分别是 Cloud Run HTTPS 服务地址和与服务端相同的 Bearer token。两者都留空时关闭后处理，只设置其中一个或使用非 HTTPS 地址时部署检查报错。部署步骤见 [Cloud Run 后处理](deployment/cloud-run-postprocess.md) |
 
 切换支付商后，只要旧支付商还有订单可能退款或需要查单，就保留它的 secret。
 

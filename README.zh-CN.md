@@ -316,7 +316,7 @@ SMOKE_BASE_URL=https://video-template-staging.<子域名>.workers.dev SMOKE_EXPE
 - **AI 标识**：生成器和个人中心的播放器左上角有 “AI-generated” 角标，下方提示分享时保留标识。下载文件名为 `<brand>-ai-video-<视频 ID>.mp4`，举报人凭文件名即可定位。分享页同样显示角标和 AI 生成声明，链接预览图左上角也带 AI 标识。
   - 机器可读标记（站点开关 `site.aiMetadata.enabled`，**默认关闭**）：开启后，成片标记完成前，队列在 MP4 末尾追加一段 XMP（顶层 `uuid` box，带 etag 条件流式写回 R2），写入 IPTC `DigitalSourceType = trainedAlgorithmicMedia`、品牌、模型、视频 ID、生成时间和验证地址（`src/lib/xmp.ts`、`src/server/xmp.ts`）。已经带 XMP 或结构无法安全解析的文件保持原样。`exiftool -XMP:all <文件>` 能看到这些字段。关闭时成片保持原样，`/verify`、`GET /api/verify/:id`、页脚入口、sitemap 条目和服务条款里关于 XMP 的句子都不出现（页面和接口返回 404）。面向欧盟用户的站点建议开启（欧盟 AI Act 第 50(2) 条）；加州 SB 942 只约束月访问量超过 100 万的服务商。
   - 验证页（开关开启时才有）：`/verify`（页脚有入口）在浏览器本地读取文件、不上传，显示是否带有标记；填了视频 ID 或带 `?id=` 时再查 `GET /api/verify/:id`（按 IP 限流），只返回品牌、生成时间和模型，不存在、已删除或已下架的视频返回 `found: false`。
-  - 还没有：烧录的可见水印、不可见水印和签名的 C2PA（需要 Containers，见 [FEATURES P0-1](docs/SAAS_VIDEO_FEATURES.md)）。重新编码和大多数社交平台会去掉元数据，所以角标、文件名和验证页仍然要保留。
+  - 还没有：烧录的可见水印和不可见水印。配置 `POSTPROCESS_URL` 与 `POSTPROCESS_AUTH_TOKEN` 后，可选 Cloud Run 后处理服务会为成片添加签名的 C2PA（见 [FEATURES P0-1](docs/SAAS_VIDEO_FEATURES.md)）。重新编码和大多数社交平台会去掉元数据，所以角标、文件名和验证页仍然要保留。
 - **成片输出审核**：`OUTPUT_MODERATION=frames` 时，用 Cloudflare Media Transformations 绑定从每条成片抽 3 帧（1 秒、中点、80% 处），逐帧交给 `MODERATION_PROVIDER`。不通过就删除成片、任务以 `output_moderation_rejected` 失败并退积分；审核服务不可用时交给队列重试。默认关闭，因为本地 dev 里这个绑定只有 remote 模式；开启方法和费用见 [docs/env.md](docs/env.md)。100 MB 及以上的成片抽不了帧。
 - **同意记录**：创建生成任务时请求必须带 `consent: true`，否则在扣积分前返回 400 `consent_required`；勾选时间和当时语言下展示的同意文案原文写进 generations（`consent_at`、`consent_text`），用作肖像纠纷的证据。
 - **数据保留**：由 `site.retention` 控制，默认原图 7 天、成片 30 天，隐私政策文案自动读取这两个天数。
@@ -457,7 +457,7 @@ src/content/            中英文文案
 src/routes/             页面（{-$locale} 为可选语言前缀，admin/ 为后台）
 src/server/             API：auth、credits、orders、payments/、video/、jobs（队列、死信与 Cron）、alerts（健康检查告警）、admin、seo、retention、takedown、moderation、turnstile、email（发件箱）、notifications（业务事件 → 邮件）、settings（运营设置）、probes（测试连接）、csp（内容安全策略）、client-error（前端错误上报）
 migrations/             D1 迁移
-containers/postprocess/ 成片后处理容器：烧录水印、C2PA 签名、封面和预览（实验阶段，Worker 尚未接入，见 ROADMAP）
+containers/postprocess/ 成片后处理容器：C2PA 签名、封面和预览；配置 `POSTPROCESS_URL` 与 `POSTPROCESS_AUTH_TOKEN` 后 Worker 会调用，见部署说明
 seed/templates/         生成用的模板源视频
 .claude/skills/         Claude Code skill：new-hot-site（上新词）、sync-upstream（合并模板更新）、launch-audit（上线体检）
 scripts/                new-site（上新词）、doctor（部署前体检）、sync-plan（模板同步计划）、sync-secrets（密钥同步）、seo-check、indexnow、waffo-setup、dodo-setup、stripe-setup、webhook-proxy、seed-local、占位素材生成
