@@ -130,6 +130,9 @@ export const site = {
     { id: 'medium', seconds: 12, credits: 12 },
     { id: 'full', seconds: 18, credits: 18, isFull: true },
   ],
+  // 首次进入或首次切到多档风格时的默认时长 ID；null = 选中最后一档（最长）。
+  // 不在某风格自身时长列表里时（如双人固定时长）自动退回该风格的最后一档
+  defaultDurationId: null as string | null,
 
   // 积分包：一次性购买，买的积分永不过期（赠送积分可以设有效期，扣费时先扣快到期的）。价格用于展示与订单记录，实际收费以支付商后台为准。
   // 可选 anchorPriceCents：划线原价，价格卡显示原价和“Save X%”。只能填这个套餐真实卖过的价格
@@ -337,6 +340,16 @@ export function styleDurations(style: Style): readonly StyleDuration[] {
 
 export function findStyleDuration(style: Style, id: string): StyleDuration | undefined {
   return styleDurations(style).find((d) => d.id === id)
+}
+
+// 风格默认选中的时长档位：配置了 site.defaultDurationId 且该风格支持它时用它，否则选最后一档（最长）
+export function defaultStyleDuration(style: Style): StyleDuration {
+  const list = styleDurations(style)
+  if (site.defaultDurationId !== null) {
+    const configured = list.find((d) => d.id === site.defaultDurationId)
+    if (configured) return configured
+  }
+  return list[list.length - 1]!
 }
 
 export function findPackage(id: string) {

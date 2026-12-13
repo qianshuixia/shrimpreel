@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { devices, expect, test, type Page } from '@playwright/test'
-import { STYLES, cheapestPackageCovering, defaultStyle, formatPrice, site, stylePhotoCount } from '../../src/config/site'
+import { STYLES, cheapestPackageCovering, defaultStyle, defaultStyleDuration, formatPrice, site, styleDurations, stylePhotoCount } from '../../src/config/site'
 import { ORIGIN, PHOTO, SOLO_HOME, content, json, post, uniqueEmail } from './helpers'
 
 const en = content.en
-const OTHER_DURATION = site.durations[0]!
-const LONGEST = site.durations[site.durations.length - 1]!
+const DEFAULT_SOLO_DURATION = defaultStyleDuration(defaultStyle)
+const OTHER_DURATION = site.durations.find((d) => d.id !== DEFAULT_SOLO_DURATION.id)!
 
 // 水合完成的标志：会话加载完，CTA 出现
 async function ready(page: Page) {
@@ -13,7 +13,7 @@ async function ready(page: Page) {
 }
 
 test('访客草稿跨登录和付款保留：照片、风格、时长、授权都恢复，生成开始后草稿清除', async ({ page }) => {
-  expect(OTHER_DURATION.id, '默认时长是最后一档，本用例选第一档').not.toBe(LONGEST.id)
+  expect(OTHER_DURATION.id, '本用例选一个非默认时长以验证跨跳转恢复').not.toBe(DEFAULT_SOLO_DURATION.id)
   // 换成另一个按全站时长计费的单人风格（双人风格要两张照片、时长另算）
   const otherStyle = STYLES.find((s) => s !== defaultStyle && stylePhotoCount(s) === 1 && !s.durations) ?? null
   const cheapest = cheapestPackageCovering(OTHER_DURATION.credits)!
@@ -89,6 +89,113 @@ test('访客草稿跨登录和付款保留：照片、风格、时长、授权�
   await ready(page)
   await expect(page.getByTestId('generator').getByText(en.generator.dropTitle)).toBeVisible()
   await expect(page.getByText(en.generator.uploaded)).toBeHidden()
+})
+
+test('默认时长与收银台取消重进：首次单人用配置默认档、手动选档和双人固定档保留、取消后重进草稿不丢', async ({ page }) => {
+  const defaultPack = cheapestPackageCovering(DEFAULT_SOLO_DURATION.credits)!
+  const otherPack = cheapestPackageCovering(OTHER_DURATION.credits)!
+  const duoStyle = STYLES.find((s) => stylePhotoCount(s) === 2) ?? null
+
+  // 1. 无草稿直接进入单人入口：默认选中 defaultStyleDuration(defaultStyle)，价格跟随所选档
+  await page.goto(SOLO_HOME)
+  await ready(page)
+  await expect(page.getByTestId(`duration-${DEFAULT_SOLO_DURATION.id}`)).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByTestId('generator-guest-price')).toHaveText(
+    en.generator.guestPrice(DEFAULT_SOLO_DURATION.credits, formatPrice(defaultPack.priceCents, defaultPack.currency)),
+  )
+
+  // 2. 若站点有双人风格：从默认首页切到单人首次落默认档，双人保持固定时长，手动选档经双人切回单人仍保留
+  if (duoStyle) {
+    const duoDuration = defaultStyleDuration(duoStyle)
+    const duoPack = cheapestPackageCovering(duoDuration.credits)!
+    await page.goto('/')
+    await ready(page)
+    await page.getByTestId(`style-${duoStyle.id}`).click()
+    await expect(page.getByTestId(`duration-${duoDuration.id}`)).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('generator-guest-price')).toHaveText(
+      en.generator.guestPrice(duoDuration.credits, formatPrice(duoPack.priceCents, duoPack.currency)),
+    )
+    // 首次从双人切到单人：命中默认单人档（如 6s / $4.99）
+    await page.getByTestId(`style-${defaultStyle.id}`).click()
+    await expect(page.getByTestId(`duration-${DEFAULT_SOLO_DURATION.id}`)).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('generator-guest-price')).toHaveText(
+      en.generator.guestPrice(DEFAULT_SOLO_DURATION.credits, formatPrice(defaultPack.priceCents, defaultPack.currency)),
+    )
+    // 手动改选其他时长，经双人切回单人后仍保留手动选档
+    await page.getByTestId(`duration-${OTHER_DURATION.id}`).click()
+    await expect(page.getByTestId(`duration-${OTHER_DURATION.id}`)).toHaveAttribute('aria-checked', 'true')
+    await page.getByTestId(`style-${duoStyle.id}`).click()
+    await expect(page.getByTestId(`duration-${duoDuration.id}`)).toHaveAttribute('aria-checked', 'true')
+    await page.getByTestId(`style-${defaultStyle.id}`).click()
+    await expect(page.getByTestId(`duration-${OTHER_DURATION.id}`)).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('generator-guest-price')).toHaveText(
+      en.generator.guestPrice(OTHER_DURATION.credits, formatPrice(otherPack.priceCents, otherPack.currency)),
+    )
+  }
+
+  // 3. 已有草稿优先级高于默认时长 + 收银台未付放弃 / 失败后重进草稿仍在
+  await page.goto(SOLO_HOME)
+  await ready(page)
+  await page.getByTestId('photo-input').setInputFiles(PHOTO)
+  await expect(page.getByText(en.generator.uploaded)).toBeVisible()
+  await page.getByTestId(`duration-${OTHER_DURATION.id}`).click()
+  await page.getByTestId('consent').check()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (expectedDuration) =>
+          new Promise<boolean>((resolve) => {
+            const open = indexedDB.open('photo-draft')
+            open.onerror = () => resolve(false)
+            open.onsuccess = () => {
+              const db = open.result
+              if (!db.objectStoreNames.contains('draft')) {
+                db.close()
+                return resolve(false)
+              }
+              const get = db.transaction('draft').objectStore('draft').get('current')
+              get.onsuccess = () => {
+                const d = get.result as { durationId?: string; consent?: boolean } | undefined
+                db.close()
+                resolve(d?.durationId === expectedDuration && d?.consent === true)
+              }
+            }
+          }),
+        OTHER_DURATION.id,
+      ),
+    )
+    .toBe(true)
+
+  // 登录回到默认首页（可能是双人主推）：草稿优先恢复单人风格与手动选档，不被默认档覆盖
+  await page.getByTestId('generator-sign-up').click()
+  await expect(page).toHaveURL(/\/sign-in/)
+  await page.getByTestId('dev-email').fill(uniqueEmail('cancel-reenter'))
+  await page.getByTestId('dev-login').click()
+  await expect(page).toHaveURL(`${ORIGIN}/`)
+  if (STYLES.length > 1) await expect(page.getByTestId(`style-${defaultStyle.id}`)).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByTestId(`duration-${OTHER_DURATION.id}`)).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByTestId('generator-buy')).toHaveText(
+    en.generator.ctaBuyPack(otherPack.credits, formatPrice(otherPack.priceCents, otherPack.currency)),
+  )
+
+  // 进入收银台后放弃付款直接返回首页：草稿仍在
+  await page.getByTestId('generator-buy').click()
+  await expect(page.getByTestId('mock-checkout')).toBeVisible()
+  await page.goto('/')
+  await ready(page)
+  await expect(page.getByTestId(`duration-${OTHER_DURATION.id}`)).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByTestId('generator').getByText(en.generator.uploaded)).toBeVisible()
+
+  // 再次进入收银台模拟失败，回到首页后草稿仍在，仍可重试付款并回跳生成
+  await page.getByTestId('generator-buy').click()
+  await expect(page.getByTestId('mock-checkout')).toBeVisible()
+  await page.getByTestId('mock-fail').click()
+  await expect(page.getByTestId('checkout-result')).toHaveAttribute('data-status', 'failed')
+  await page.goto('/')
+  await ready(page)
+  await expect(page.getByTestId(`duration-${OTHER_DURATION.id}`)).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByTestId('generator').getByText(en.generator.uploaded)).toBeVisible()
+  expect(styleDurations(defaultStyle).length).toBeGreaterThan(1)
 })
 
 test('扫码用手机上传：手机传图后桌面面板关闭并选中照片，同一二维码不能再用；手机视口不显示入口', async ({ page, browser }) => {

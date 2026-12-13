@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { ARTICLES, DISPLAY_STYLES, LOCALES, STYLES, defaultStyle, featuredStyle, findStyle, site, styleDurations, stylePhotoCount } from '#/config/site'
+import { ARTICLES, DISPLAY_STYLES, LOCALES, STYLES, defaultStyle, defaultStyleDuration, featuredStyle, findStyle, site, styleDurations, stylePhotoCount } from '#/config/site'
 import type { ArticleContent } from '#/content/en'
 import { loadContent } from '#/lib/i18n'
 
@@ -64,6 +64,19 @@ describe('site.styles', () => {
     const ids = [...site.durations.map((d) => d.id), ...own]
     expect(new Set(ids).size).toBe(ids.length)
     for (const style of STYLES) expect(styleDurations(style).length, `${style.id} 没有时长档位`).toBeGreaterThan(0)
+  })
+
+  it('默认时长 defaultDurationId 配置有效，且自定义固定时长的风格不受影响', () => {
+    if (site.defaultDurationId !== null) {
+      const supported = STYLES.some((s) => styleDurations(s).some((d) => d.id === site.defaultDurationId))
+      expect(supported, `defaultDurationId ${site.defaultDurationId} 不在任何风格的时长档位里`).toBe(true)
+    }
+    for (const style of STYLES) {
+      const list = styleDurations(style)
+      const picked = defaultStyleDuration(style)
+      const expected = (site.defaultDurationId !== null ? list.find((d) => d.id === site.defaultDurationId) : undefined) ?? list[list.length - 1]!
+      expect(picked).toEqual(expected)
+    }
   })
 
   it('双人风格（photos = 2）必须固定走支持多图的 nanoapi', () => {

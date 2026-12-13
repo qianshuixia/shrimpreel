@@ -1,7 +1,7 @@
 import { useRouterState } from '@tanstack/react-router'
 import { CircleAlert, CircleCheck, Download, Smartphone, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { DISPLAY_STYLES, STYLES, cheapestPackageCovering, featuredStyle, findStyle, formatPrice, site, styleDurations, stylePhotoCount } from '#/config/site'
+import { DISPLAY_STYLES, STYLES, cheapestPackageCovering, defaultStyleDuration, featuredStyle, findStyle, formatPrice, site, styleDurations, stylePhotoCount } from '#/config/site'
 import { api, errorCode, isActiveGeneration, type Generation } from '#/lib/api'
 import { track } from '#/lib/attribution'
 import { useCheckout } from '#/lib/checkout'
@@ -35,7 +35,7 @@ export function Generator({ styleId: controlledStyleId, onStyleChange }: { style
   const currentStyle = findStyle(styleId) ?? featuredStyle
   const need = stylePhotoCount(currentStyle)
   const styleDurationList = styleDurations(currentStyle)
-  const [durationId, setDurationId] = useState<string>(styleDurationList[styleDurationList.length - 1]!.id)
+  const [durationId, setDurationId] = useState<string>(() => defaultStyleDuration(currentStyle).id)
   const [consent, setConsent] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -50,9 +50,19 @@ export function Generator({ styleId: controlledStyleId, onStyleChange }: { style
   // 最近一次写进草稿的内容：恢复草稿后不重复写（否则每次访问都会把 24 小时重新计时），生成成功后不再写
   const draftRef = useRef<{ file: File; file2: File | null; styleId: string; durationId: string; consent: boolean } | null>(null)
   const draftClearedRef = useRef<File | null>(null)
+  // 用户手动选过（或草稿恢复出）的多档时长偏好：经双人固定档切回单人时保留手动选择，首次切到单人用默认档
+  const preferredDurationRef = useRef<string | null>(null)
+  // 草稿异步恢复且跨风格时暂存目标时长，避免 styleId 变化 effect 抢先回落到默认档
+  const draftTargetRef = useRef<{ styleId: string; durationId: string } | null>(null)
 
   const checkout = useCheckout()
-  const duration = styleDurationList.find((d) => d.id === durationId) ?? styleDurationList[styleDurationList.length - 1]!
+  const duration =
+    (draftTargetRef.current?.styleId === currentStyle.id
+      ? styleDurationList.find((d) => d.id === draftTargetRef.current!.durationId)
+      : undefined) ??
+    styleDurationList.find((d) => d.id === durationId) ??
+    (preferredDurationRef.current ? styleDurationList.find((d) => d.id === preferredDurationRef.current) : undefined) ??
+    defaultStyleDuration(currentStyle)
   const shortfall = user ? Math.max(0, duration.credits - user.credits) : 0
   // 余额不足时直接在这里下单够用的最便宜积分包；没有够用的包就退回去价格页
   const coverPack = shortfall > 0 ? cheapestPackageCovering(shortfall) : undefined
@@ -66,9 +76,20 @@ export function Generator({ styleId: controlledStyleId, onStyleChange }: { style
     if (photos[1]) URL.revokeObjectURL(photos[1].previewUrl)
   }, [photos[1]])
 
-  // 切换风格后，当前时长不在新风格的档位里就选它最长的档位
+  // 切换风格后同步时长：优先保留草稿目标和手动偏好，否则落到新风格的默认档（支持配置 defaultDurationId）
   useEffect(() => {
-    if (!styleDurationList.some((d) => d.id === durationId)) setDurationId(styleDurationList[styleDurationList.length - 1]!.id)
+    if (draftTargetRef.current?.styleId === styleId) {
+      const target = styleDurationList.find((d) => d.id === draftTargetRef.current!.durationId)
+      draftTargetRef.current = null
+      if (target) {
+        setDurationId(target.id)
+        return
+      }
+    }
+    if (!styleDurationList.some((d) => d.id === durationId)) {
+      const preferred = preferredDurationRef.current ? styleDurationList.find((d) => d.id === preferredDurationRef.current) : undefined
+      setDurationId((preferred ?? defaultStyleDuration(currentStyle)).id)
+    }
   }, [styleId])
 
   // 挂载时（只在客户端）恢复登录或付款跳转前保存的草稿：照片、风格、时长、授权勾选
@@ -79,13 +100,16 @@ export function Generator({ styleId: controlledStyleId, onStyleChange }: { style
       const file = new File([draft.file], draft.name, { type: draft.type })
       const file2 = draft.file2 ? new File([draft.file2], draft.name2 ?? 'photo-2', { type: draft.type2 ?? draft.file2.type }) : null
       const nextStyle = STYLES.some((s) => s.id === draft.styleId) ? draft.styleId : styleId
+      const nextStyleObj = findStyle(nextStyle) ?? featuredStyle
       // 时长按恢复出的风格自己的档位校验
-      const nextStyleDurations = styleDurations(findStyle(nextStyle) ?? featuredStyle)
+      const nextStyleDurations = styleDurations(nextStyleObj)
       const nextDuration = nextStyleDurations.some((d) => d.id === draft.durationId)
         ? draft.durationId
         : nextStyleDurations.some((d) => d.id === durationId)
           ? durationId
-          : nextStyleDurations[nextStyleDurations.length - 1]!.id
+          : defaultStyleDuration(nextStyleObj).id
+      if (nextStyleDurations.length > 1) preferredDurationRef.current = nextDuration
+      if (nextStyle !== styleId) draftTargetRef.current = { styleId: nextStyle, durationId: nextDuration }
       draftRef.current = { file, file2, styleId: nextStyle, durationId: nextDuration, consent: draft.consent === true }
       setPhotos([
         { file, previewUrl: URL.createObjectURL(file), uploadId: null },
@@ -356,7 +380,10 @@ export function Generator({ styleId: controlledStyleId, onStyleChange }: { style
                 aria-checked={active}
                 disabled={busy}
                 data-testid={`duration-${d.id}`}
-                onClick={() => setDurationId(d.id)}
+                onClick={() => {
+                  if (styleDurationList.length > 1) preferredDurationRef.current = d.id
+                  setDurationId(d.id)
+                }}
                 className={`rounded-lg px-2 py-2 text-center transition ${active ? 'bg-card shadow-sm ring-1 ring-line' : 'text-muted hover:text-fg'}`}
               >
                 <span className="block text-sm font-semibold">
