@@ -64,7 +64,12 @@ async function probeEmail(env: Env, admin: UserRow): Promise<Outcome> {
     html: `<p>${text}</p>`,
     replyTo: config.from.email,
   })
-  const channel = config.provider === 'resend' ? 'Resend' : 'Cloudflare Email Service'
+  const channel =
+    config.provider === 'resend'
+      ? 'Resend'
+      : config.provider === 'sequenzy'
+        ? 'Sequenzy'
+        : 'Cloudflare Email Service'
   return ok(`已通过 ${channel} 从 ${config.from.email} 发到 ${admin.email}（${messageId}），请到收件箱确认`)
 }
 
