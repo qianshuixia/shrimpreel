@@ -4,6 +4,19 @@ Notable changes to the template. Derived sites pick them up with `git merge` fro
 
 中文说明在每条下方。
 
+## 2026-12-13
+
+### Added: configurable default solo duration (`site.defaultDurationId`)
+
+- `src/config/site.ts` adds optional `defaultDurationId` (default `null`) and helper `defaultStyleDuration(style)`. When set to a duration id supported by a style (for example `'short'` for solo styles), first-time visits to that style and the first switch from a fixed-duration style (such as a duo style) select that duration by default and keep price cues in sync. Styles with their own durations that do not include `defaultDurationId` fall back to their last duration, and both manual duration picks and saved photo drafts take precedence.
+
+Upgrading a site: merge upstream and add `defaultDurationId: null` (or a duration id such as `'short'`) to `site` in `src/config/site.ts`, otherwise typecheck fails.
+
+新增：可配置的默认单人时长档位（`site.defaultDurationId`）。
+- `src/config/site.ts` 新增可选的 `defaultDurationId`（默认 `null`）与辅助函数 `defaultStyleDuration(style)`。配置为风格支持的时长 ID（例如单人档 `'short'`）时，无草稿首次进入单人入口或从双人等固定时长风格首次切到单人时默认选中该档，价格提示同步跟随；自带独立时长且不包含该 ID 的风格（如双人舞）自动退回最后一档；用户手动选档与已有草稿始终优先。
+
+站点升级：合并 upstream 并在 `src/config/site.ts` 的 `site` 中补上 `defaultDurationId: null`（或指定时长 ID，如 `'short'`），否则 typecheck 报错。
+
 ## 2026-12-10
 
 ### Added: optional custom logo image and Apple touch icon
