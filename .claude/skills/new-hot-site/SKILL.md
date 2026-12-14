@@ -20,6 +20,7 @@ description: 在 ShrimpReel 派生出的站点仓库里，把一句话热词需�
 - `public/*`（`public/_headers` 除外）
 - `seed/templates/*`
 - `wrangler.jsonc`、`package.json` 的 `name`、`wrangler.staging.jsonc`（都由脚手架改或删）
+- `DESIGN.md`（按站点主题与定位填写视觉、配色禁区与交付验收规范，参考全局 `web-ui-craft` skill）
 - `.tmp/new-site/`（站点简介和日志，不入库）
 
 白名单外的文件（组件、路由、`src/server`、`src/styles.css`、迁移、测试）是各站共用的代码，改了会让以后 `git merge upstream/main` 冲突。确实需要改时先停下，说明原因并等用户确认；共用代码的 bug 应该回到模板里修。
