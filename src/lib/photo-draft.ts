@@ -2,9 +2,10 @@
 // 只存在本浏览器的 IndexedDB 里（单一 key），开始生成后清除，超过 24 小时也视为不存在。
 // IndexedDB 不可用（隐私模式等）时只 console.warn，当作没有草稿，不影响生成器本身。
 export type PhotoDraft = {
-  file: Blob
-  name: string
-  type: string
+  // 允许只保存风格/时长偏好或只传了第二张照片的草稿，跨登录不丢上下文
+  file?: Blob
+  name?: string
+  type?: string
   // 双人风格的第二张照片；旧草稿没有这三项
   file2?: Blob
   name2?: string
@@ -46,18 +47,21 @@ async function run<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) 
   }
 }
 
-export async function saveDraft(draft: Omit<PhotoDraft, 'savedAt'>): Promise<void> {
+export async function saveDraft(draft: Omit<PhotoDraft, 'savedAt'>): Promise<boolean> {
   try {
     await run('readwrite', (store) => store.put({ ...draft, savedAt: Date.now() }, KEY))
+    return true
   } catch (error) {
     console.warn('photo draft save failed', error)
+    return false
   }
 }
 
 export async function loadDraft(): Promise<PhotoDraft | null> {
   try {
     const draft = await run<PhotoDraft | undefined>('readonly', (store) => store.get(KEY))
-    if (!draft || !(draft.file instanceof Blob)) return null
+    if (!draft || typeof draft.styleId !== 'string') return null
+    if (draft.file !== undefined && !(draft.file instanceof Blob)) return null
     if (draft.file2 !== undefined && !(draft.file2 instanceof Blob)) return null
     if (Date.now() - draft.savedAt > DRAFT_TTL_MS) {
       await clearDraft()

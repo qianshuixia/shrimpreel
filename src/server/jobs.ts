@@ -175,8 +175,16 @@ export async function handleDeadLetterBatch(batch: MessageBatch<VideoJobMessage>
   }
 }
 
-export function handleDeadLetter(env: Env, message: VideoJobMessage) {
-  return failGeneration(env, message.generationId, 'dead_letter', `Queue message (${message.kind}) exhausted its retries`)
+export async function handleDeadLetter(env: Env, message: VideoJobMessage) {
+  const failed = await failGeneration(env, message.generationId, 'dead_letter', `Queue message (${message.kind}) exhausted its retries`)
+  // 无论本次还是前次死信重试，只要任务已处于 failed，均确保 R2 上可能已写入的未登记孤儿成片被删除（删除抛错则由 DLQ 重试）
+  const row = await env.DB.prepare('SELECT user_id, status FROM generations WHERE id = ?')
+    .bind(message.generationId)
+    .first<{ user_id: string; status: string }>()
+  if (row?.status === 'failed') {
+    await env.MEDIA.delete(`outputs/${row.user_id}/${message.generationId}.mp4`)
+  }
+  return failed
 }
 
 export async function handleVideoJob(env: Env, message: VideoJobMessage) {
@@ -442,67 +450,89 @@ export async function failGeneration(env: Env, generationId: string, code: strin
   return failed
 }
 
-// 每 5 分钟：补投丢失的队列消息、超时任务失败退款、作废到期积分、年付订阅按月补发、pending 订单向支付商查单、清理过期会话和长期未支付订单、按保留期删除媒体
+// 每 5 分钟：补投丢失的队列消息、超时任务失败退款、作废到期积分、年付订阅按月补发、pending 订单向支付商查单、清理过期会话和长期未支付订单、按保留期删除媒体。
+// 各子任务独立 try/catch 隔离，单步异常不阻断同轮后续维护
 export async function runScheduledMaintenance(env: Env) {
   const db = env.DB
-  const staleBefore = new Date(Date.now() - 5 * 60_000).toISOString()
-  const timeoutBefore = new Date(Date.now() - JOB_TIMEOUT_MINUTES * 60_000).toISOString()
-
-  const stuck = await db
-    .prepare(
-      `SELECT * FROM generations WHERE status IN ('queued', 'processing') AND updated_at < ? ORDER BY updated_at LIMIT 50`,
-    )
-    .bind(staleBefore)
-    .all<GenerationRow>()
-
-  for (const generation of stuck.results) {
-    if (generation.created_at < timeoutBefore) {
-      await failGeneration(env, generation.id, 'timeout', 'Generation timed out')
-    } else if (generation.status === 'queued') {
-      await enqueueJob(env, { kind: 'submit', generationId: generation.id })
-    } else if (generation.provider_request_id) {
-      await enqueueJob(env, { kind: 'poll', generationId: generation.id })
-    } else if (generation.attempts < 3) {
-      // 抢占后、拿到 request id 前 Worker 中断：放回队列重新提交
-      await db
-        .prepare(`UPDATE generations SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'processing'`)
-        .bind(nowIso(), generation.id)
-        .run()
-      await enqueueJob(env, { kind: 'submit', generationId: generation.id })
-    } else {
-      await failGeneration(env, generation.id, 'submit_failed', 'Provider submission did not complete')
+  const step = async (name: string, fn: () => Promise<void>) => {
+    try {
+      await fn()
+    } catch (error) {
+      console.error(`[cron] maintenance step ${name} failed`, error)
     }
   }
 
-  const now = nowIso()
-  await db.batch([
-    db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
-    db
-      .prepare(`UPDATE orders SET status = 'canceled', updated_at = ? WHERE status = 'pending' AND created_at < ?`)
-      .bind(now, new Date(Date.now() - 24 * 3600_000).toISOString()),
-    db
+  await step('stuck_generations', async () => {
+    const staleBefore = new Date(Date.now() - 5 * 60_000).toISOString()
+    const timeoutBefore = new Date(Date.now() - JOB_TIMEOUT_MINUTES * 60_000).toISOString()
+
+    const stuck = await db
       .prepare(
-        `UPDATE subscriptions
-         SET status = 'expired', ended_at = COALESCE(ended_at, current_period_end), next_grant_at = NULL, updated_at = ?
-         WHERE status IN ('active', 'past_due') AND cancel_at_period_end = 1 AND current_period_end IS NOT NULL AND current_period_end < ?`,
+        `SELECT * FROM generations WHERE status IN ('queued', 'processing') AND updated_at < ? ORDER BY updated_at LIMIT 50`,
       )
-      .bind(now, now),
-    ...expireStatements(db, now),
-  ])
+      .bind(staleBefore)
+      .all<GenerationRow>()
+
+    for (const generation of stuck.results) {
+      if (generation.created_at < timeoutBefore) {
+        await failGeneration(env, generation.id, 'timeout', 'Generation timed out')
+      } else if (generation.status === 'queued') {
+        await enqueueJob(env, { kind: 'submit', generationId: generation.id })
+      } else if (generation.provider_request_id) {
+        await enqueueJob(env, { kind: 'poll', generationId: generation.id })
+      } else if (generation.attempts < 3) {
+        // 抢占后、拿到 request id 前 Worker 中断：放回队列重新提交
+        await db
+          .prepare(`UPDATE generations SET status = 'queued', updated_at = ? WHERE id = ? AND status = 'processing'`)
+          .bind(nowIso(), generation.id)
+          .run()
+        await enqueueJob(env, { kind: 'submit', generationId: generation.id })
+      } else {
+        await failGeneration(env, generation.id, 'submit_failed', 'Provider submission did not complete')
+      }
+    }
+  })
+
+  await step('expire_state', async () => {
+    const now = nowIso()
+    await db.batch([
+      db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now),
+      db
+        .prepare(`UPDATE orders SET status = 'canceled', updated_at = ? WHERE status = 'pending' AND created_at < ?`)
+        .bind(now, new Date(Date.now() - 24 * 3600_000).toISOString()),
+      db
+        .prepare(
+          `UPDATE subscriptions
+           SET status = 'expired', ended_at = COALESCE(ended_at, current_period_end), next_grant_at = NULL, updated_at = ?
+           WHERE status IN ('active', 'past_due') AND cancel_at_period_end = 1 AND current_period_end IS NOT NULL AND current_period_end < ?`,
+        )
+        .bind(now, now),
+      ...expireStatements(db, now),
+    ])
+  })
 
   // 年付订阅按月补发积分
-  const grants = await grantDueSubscriptions(env)
-  if (grants.checked) console.log('subscription grants', grants)
+  await step('subscription_grants', async () => {
+    const grants = await grantDueSubscriptions(env)
+    if (grants.checked) console.log('subscription grants', grants)
+  })
 
-  const swept = await sweepExpiredMedia(env)
-  if (swept.uploads || swept.outputs) console.log('retention sweep', swept)
+  await step('retention_sweep', async () => {
+    const swept = await sweepExpiredMedia(env)
+    if (swept.uploads || swept.outputs) console.log('retention sweep', swept)
+  })
+
   // 手机传图的中转对象（handoff/）：没被取走的最长保留 1 小时
-  const handoff = await sweepHandoff(env)
-  if (handoff) console.log('handoff sweep', handoff)
+  await step('handoff_sweep', async () => {
+    const handoff = await sweepHandoff(env)
+    if (handoff) console.log('handoff sweep', handoff)
+  })
 
-  // 24 小时内的 pending 订单向支付商查单，补救丢失的 webhook（超过 24 小时的已在上面取消，两者不重叠）
-  const reconciled = await reconcilePendingOrders(env)
-  if (reconciled.checked) console.log('order reconcile sweep', reconciled)
+  // 24 小时内的 pending 订单及无支付凭证的 failed 订单向支付商查单，补救丢失的 webhook
+  await step('reconcile_orders', async () => {
+    const reconciled = await reconcilePendingOrders(env)
+    if (reconciled.checked) console.log('order reconcile sweep', reconciled)
+  })
 }
 
 function parseMeta(value: string | null): Record<string, unknown> {

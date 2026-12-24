@@ -4,7 +4,8 @@ import { PERMISSIONS_POLICY } from '../../src/server/csp'
 import { PHOTO, SOLO_HOME, buyPackage, content, devLogin, uniqueEmail } from './helpers'
 
 const en = content.en
-const CSP = 'content-security-policy-report-only'
+const CSP = site.cspReportOnly ? 'content-security-policy-report-only' : 'content-security-policy'
+const OTHER_CSP = site.cspReportOnly ? 'content-security-policy' : 'content-security-policy-report-only'
 
 // 在页面脚本之前挂上监听：CSP 违规事件和水合报错都汇总到测试进程（exposeFunction 跨导航有效）
 async function watch(page: Page) {
@@ -31,8 +32,7 @@ test('页面下发 CSP Report-Only 和 Permissions-Policy，内联脚本都带�
     expect(res.status()).toBe(200)
     const headers = res.headers()
     expect(headers['permissions-policy']).toBe(PERMISSIONS_POLICY)
-    // 还在观察期：不能出现强制执行的头
-    expect(headers['content-security-policy']).toBeUndefined()
+    expect(headers[OTHER_CSP]).toBeUndefined()
     const policy = headers[CSP] ?? ''
     expect(policy).toContain("object-src 'none'")
     expect(policy).toContain('report-uri /api/csp-report')
@@ -95,7 +95,7 @@ test('公开页、登录后生成和后台都没有 CSP 违规与水合错误；
   expect(violations).toEqual([])
   expect(problems).toEqual([])
 
-  // 反向对照：注入一段不带 nonce 的内联脚本。策略生效时会产生 script-src 违规；Report-Only 阶段脚本照常执行
+  // 反向对照：注入一段不带 nonce 的内联脚本。策略生效时会产生 script-src 违规；强制模式下脚本被拦截不执行
   await page.evaluate(() => {
     const script = document.createElement('script')
     script.textContent = 'window.__injected = true'
@@ -103,7 +103,7 @@ test('公开页、登录后生成和后台都没有 CSP 违规与水合错误；
   })
   await expect.poll(() => violations.length).toBe(1)
   expect(violations[0]).toMatch(/^script-src-elem inline @ \/admin\/generations$/)
-  expect(await page.evaluate(() => (window as unknown as { __injected?: boolean }).__injected)).toBe(true)
+  expect(await page.evaluate(() => (window as unknown as { __injected?: boolean }).__injected)).toBe(site.cspReportOnly ? true : undefined)
 })
 
 test('CSP 报告接口：不要求同源、只回 204，超大或非 JSON 报告直接丢弃', async ({ request }) => {

@@ -85,4 +85,25 @@ describe('upsertUser：账号以 Google sub 为准', () => {
     expect(await deletedEmailHash(env, 'a@example.com')).not.toBe(await deletedEmailHash(other, 'a@example.com'))
     expect(await deletedEmailHash(env, 'a@example.com')).toBe(await deletedEmailHash(env, ' A@EXAMPLE.com'))
   })
+
+  it('邮箱从 ADMIN_EMAILS 移除后重新登录降级为普通用户并撤销旧会话', async () => {
+    const withAdmin = { ...env, ADMIN_EMAILS: 'boss@example.com' } as Env
+    const boss = await upsertUser(withAdmin, profile('boss@example.com', 'sub-boss'))
+    expect(boss.role).toBe('admin')
+    sqlite.prepare(`INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES ('s1', ?, '2099-01-01T00:00:00Z', ?)`).run(boss.id, new Date().toISOString())
+
+    const rotated = { ...env, ADMIN_EMAILS: 'other@example.com' } as Env
+    const demoted = await upsertUser(rotated, profile('boss@example.com', 'sub-boss'))
+    expect(demoted.role).toBe('user')
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').get(boss.id)).toEqual({ n: 0 })
+
+    // 彻底清空 ADMIN_EMAILS="" 时同样降级并撤销会话
+    const boss2 = await upsertUser(withAdmin, profile('boss@example.com', 'sub-boss'))
+    expect(boss2.role).toBe('admin')
+    sqlite.prepare(`INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES ('s2', ?, '2099-01-01T00:00:00Z', ?)`).run(boss2.id, new Date().toISOString())
+    const emptied = { ...env, ADMIN_EMAILS: '' } as Env
+    const demoted2 = await upsertUser(emptied, profile('boss@example.com', 'sub-boss'))
+    expect(demoted2.role).toBe('user')
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').get(boss2.id)).toEqual({ n: 0 })
+  })
 })

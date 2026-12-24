@@ -1,4 +1,4 @@
-import { site } from '#/config/site'
+import { findStyle, site, stylePhotoCount } from '#/config/site'
 import { sniffImageType } from './media'
 import { getModerationProvider } from './moderation'
 import { outputExpiresAt } from './retention'
@@ -17,6 +17,8 @@ export type ShareView =
   | {
       state: 'ok'
       id: string
+      styleId: string
+      photoCount: number
       videoUrl: string
       posterUrl: string | null
       durationSeconds: number
@@ -47,9 +49,12 @@ export function shareView(row: GenerationRow | null): ShareView {
   if (!row?.share_id) return { state: 'missing' }
   if (row.removed_at) return { state: 'removed' }
   if (row.expired_at || !row.output_r2_key || row.status !== 'succeeded') return { state: 'expired' }
+  const matchedStyle = findStyle(row.template_id)
   return {
     state: 'ok',
     id: row.share_id,
+    styleId: matchedStyle?.id ?? row.template_id,
+    photoCount: matchedStyle ? stylePhotoCount(matchedStyle) : 1,
     videoUrl: shareVideoPath(row.share_id),
     posterUrl: row.share_poster_key ? sharePosterPath(row.share_id) : null,
     durationSeconds: row.duration_seconds,

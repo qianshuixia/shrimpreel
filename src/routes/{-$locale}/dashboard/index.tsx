@@ -24,6 +24,7 @@ function VideosPage() {
   const [error, setError] = useState<string | null>(null)
   const [sharing, setSharing] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
+  const [manualCopy, setManualCopy] = useState<{ id: string; url: string } | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -98,9 +99,10 @@ function VideosPage() {
     try {
       await navigator.clipboard.writeText(url)
       setCopied(id)
+      setManualCopy(null)
     } catch {
-      // 剪贴板不可用（非 https、权限被拒）时让用户手动复制
-      prompt(d.copyPrompt, url)
+      // 剪贴板不可用（非 https、权限被拒）时内联展示可一键全选的只读框，不再用原生 prompt()
+      setManualCopy({ id, url })
     }
   }
 
@@ -150,14 +152,14 @@ function VideosPage() {
               {!isActiveGeneration(g) ? (
                 <div className="flex flex-wrap gap-2 pt-1">
                   {g.videoUrl ? (
-                    <a href={`${g.videoUrl}?download=1`} className="btn-ghost px-3 py-1.5 text-xs" download>
+                    <a href={`${g.videoUrl}?download=1`} className="btn-ghost min-h-10 px-3 py-2 text-xs" download>
                       <Download className="size-3.5" /> {d.download}
                     </a>
                   ) : null}
                   {g.videoUrl && site.share.enabled && !g.shareId ? (
                     <button
                       type="button"
-                      className="btn-ghost px-3 py-1.5 text-xs"
+                      className="btn-ghost min-h-10 px-3 py-2 text-xs"
                       onClick={() => share(g)}
                       disabled={sharing === g.id}
                       data-testid="share-button"
@@ -165,7 +167,7 @@ function VideosPage() {
                       {sharing === g.id ? <Spinner className="size-3.5" /> : <Share2 className="size-3.5" />} {d.share}
                     </button>
                   ) : null}
-                  <button type="button" className="btn-ghost px-3 py-1.5 text-xs" onClick={() => remove(g.id)}>
+                  <button type="button" className="btn-ghost min-h-10 px-3 py-2 text-xs" onClick={() => remove(g.id)}>
                     <Trash2 className="size-3.5" /> {d.delete}
                   </button>
                 </div>
@@ -184,6 +186,16 @@ function VideosPage() {
                       {d.stopSharing}
                     </button>
                   </div>
+                  {manualCopy?.id === g.id ? (
+                    <input
+                      type="text"
+                      readOnly
+                      value={manualCopy.url}
+                      aria-label={d.copyPrompt}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="input mt-1 py-1.5 text-xs"
+                    />
+                  ) : null}
                 </div>
               ) : null}
             </div>

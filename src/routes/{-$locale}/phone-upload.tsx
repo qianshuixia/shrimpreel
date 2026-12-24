@@ -29,21 +29,24 @@ function PhoneUploadPage() {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    setToken(location.hash.slice(1) || null)
+    const hashToken = location.hash.slice(1) || null
+    setToken(hashToken)
     setReady(true)
+    // 立即从地址栏与浏览历史中清除 fragment token，防止被第三方脚本、分享或截图外泄
+    if (hashToken) history.replaceState(null, '', `${location.pathname}${location.search}`)
   }, [])
 
   async function send(file: File | undefined) {
     if (!file || !token) return
     setError(null)
-    // 先在手机上查尺寸、把原图缩小（手机原图 7–9 MB 会让上传接口 CPU 超限），再按类型和大小预检；真正的校验以服务端为准
-    const prepared = await preparePhoto(file)
-    if (prepared.problem) return setError(prepared.problem)
-    file = prepared.file
-    if (!(site.upload.contentTypes as readonly string[]).includes(file.type)) return setError('unsupported_file_type')
-    if (file.size > site.upload.maxBytes) return setError('file_too_large')
     setSending(true)
     try {
+      // 先在手机上查尺寸、把原图缩小（手机原图 7–9 MB 会让上传接口 CPU 超限），再按类型和大小预检；真正的校验以服务端为准
+      const prepared = await preparePhoto(file)
+      if (prepared.problem) return setError(prepared.problem)
+      file = prepared.file
+      if (!(site.upload.contentTypes as readonly string[]).includes(file.type)) return setError('unsupported_file_type')
+      if (file.size > site.upload.maxBytes) return setError('file_too_large')
       const form = new FormData()
       form.append('token', token)
       form.append('file', file)
@@ -57,7 +60,7 @@ function PhoneUploadPage() {
   }
 
   return (
-    <main className="mx-auto max-w-md space-y-5 px-4 py-12 text-center">
+    <section className="mx-auto max-w-md space-y-5 px-4 py-12 text-center">
       <h1 className="text-2xl font-semibold">{t.title}</h1>
       {!ready ? null : !token ? (
         <p className="text-sm text-muted" data-testid="phone-upload-no-token">
@@ -90,6 +93,6 @@ function PhoneUploadPage() {
           <ErrorText code={error} />
         </>
       )}
-    </main>
+    </section>
   )
 }

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { devices, expect, test, type Page } from '@playwright/test'
-import { STYLES, cheapestPackageCovering, defaultStyle, defaultStyleDuration, formatPrice, site, styleDurations, stylePhotoCount } from '../../src/config/site'
+import { STYLES, cheapestPackageCovering, defaultStyle, defaultStyleDuration, featuredStyle, formatPrice, site, styleDurations, styleLandingArticle, stylePhotoCount } from '../../src/config/site'
 import { ORIGIN, PHOTO, SOLO_HOME, content, json, post, uniqueEmail } from './helpers'
 
 const en = content.en
@@ -56,12 +56,12 @@ test('访客草稿跨登录和付款保留：照片、风格、时长、授权�
     )
     .toBe(true)
 
-  // 本地没有 Google 配置：CTA 指向本地登录页，登录后回到首页
+  // 本地没有 Google 配置：CTA 指向本地登录页，登录后回到原首页地址（保留 ?style= 参数）
   await page.getByTestId('generator-sign-up').click()
   await expect(page).toHaveURL(/\/sign-in/)
   await page.getByTestId('dev-email').fill(uniqueEmail('draft'))
   await page.getByTestId('dev-login').click()
-  await expect(page).toHaveURL(`${ORIGIN}/`)
+  await expect(page).toHaveURL(`${ORIGIN}${SOLO_HOME}`)
 
   const generator = page.getByTestId('generator')
   await expect(page.getByTestId('generator-buy')).toBeVisible()
@@ -166,12 +166,12 @@ test('默认时长与收银台取消重进：首次单人用配置默认档、�
     )
     .toBe(true)
 
-  // 登录回到默认首页（可能是双人主推）：草稿优先恢复单人风格与手动选档，不被默认档覆盖
+  // 登录回到原页面（保留 ?style=）：草稿优先恢复单人风格与手动选档，不被默认档覆盖
   await page.getByTestId('generator-sign-up').click()
   await expect(page).toHaveURL(/\/sign-in/)
   await page.getByTestId('dev-email').fill(uniqueEmail('cancel-reenter'))
   await page.getByTestId('dev-login').click()
-  await expect(page).toHaveURL(`${ORIGIN}/`)
+  await expect(page).toHaveURL(`${ORIGIN}${SOLO_HOME}`)
   if (STYLES.length > 1) await expect(page.getByTestId(`style-${defaultStyle.id}`)).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByTestId(`duration-${OTHER_DURATION.id}`)).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByTestId('generator-buy')).toHaveText(
@@ -250,7 +250,7 @@ test('手机传图接口边界：未知 token、伪装成图片的文本、一�
   const unknown = 'A'.repeat(43)
   const send = (token: string, file: { name: string; mimeType: string; buffer: Buffer }) =>
     request.post('/api/handoff/photo', { headers: { origin: ORIGIN }, multipart: { token, file } })
-  const take = (token: string) => post(request, '/api/handoff/take', { token })
+  const take = (token: string, takeToken?: string) => post(request, '/api/handoff/take', takeToken ? { token, takeToken } : { token })
 
   expect((await send(unknown, jpeg)).status()).toBe(410)
   const missing = await take(unknown)
@@ -258,27 +258,147 @@ test('手机传图接口边界：未知 token、伪装成图片的文本、一�
   expect((await missing.json()).error).toBe('handoff_expired')
   expect((await take('x')).status()).toBe(410)
 
-  const created = await json<{ token: string; expiresAt: string; expiresInMs: number }>(post(request, '/api/handoff'))
+  const created = await json<{ token: string; takeToken: string; expiresAt: string; expiresInMs: number }>(post(request, '/api/handoff'))
   expect(Date.parse(created.expiresAt) - Date.now()).toBeGreaterThan(9 * 60_000)
   expect(created.expiresInMs).toBe(10 * 60_000)
+  // 缺少 takeToken 时被拒绝（二维码 token 不能直接取图）
+  expect((await take(created.token)).status()).toBe(403)
   // 还在等待
-  expect((await take(created.token)).status()).toBe(204)
+  expect((await take(created.token, created.takeToken)).status()).toBe(204)
 
   // 文本冒充 JPEG：按文件头判断，拒绝；二维码仍可用
   const fake = await send(created.token, { name: 'p.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('not an image at all') })
   expect(fake.status()).toBe(415)
-  expect((await take(created.token)).status()).toBe(204)
+  expect((await take(created.token, created.takeToken)).status()).toBe(204)
 
   expect((await send(created.token, jpeg)).status()).toBe(201)
   // 同一 token 不能传第二张
   expect((await send(created.token, jpeg)).status()).toBe(409)
 
-  const taken = await take(created.token)
+  const taken = await take(created.token, created.takeToken)
   expect(taken.status()).toBe(200)
   expect(taken.headers()['content-type']).toBe('image/jpeg')
   expect(taken.headers()['cache-control']).toBe('no-store')
   expect((await taken.body()).equals(photo)).toBe(true)
   // 一次性：取走后再取 410，再传仍是“已用过”
-  expect((await take(created.token)).status()).toBe(410)
+  expect((await take(created.token, created.takeToken)).status()).toBe(410)
   expect((await send(created.token, jpeg)).status()).toBe(409)
+})
+
+test('草稿风格同步与防二次催付：落地页覆盖旧草稿并跨登录保留、无图切双人回退单人付款不再催付、落地页无图切双人跨登录保留', async ({ browser }) => {
+  const duoStyle = STYLES.find((s) => stylePhotoCount(s) === 2)
+  const otherSolo = STYLES.find((s) => s.id !== featuredStyle.id && stylePhotoCount(s) === 1)
+  const otherLanding = otherSolo ? styleLandingArticle(otherSolo.id) : undefined
+  test.skip(!duoStyle || !otherSolo || !otherLanding, '仅多风格含双人与单人落地页的站点运行')
+
+  const pollDraftStyle = async (page: Page, expectedStyleId: string) => {
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            new Promise<string | null>((resolve) => {
+              const open = indexedDB.open('photo-draft')
+              open.onerror = () => resolve(null)
+              open.onsuccess = () => {
+                const db = open.result
+                if (!db.objectStoreNames.contains('draft')) {
+                  db.close()
+                  return resolve(null)
+                }
+                const get = db.transaction('draft').objectStore('draft').get('current')
+                get.onsuccess = () => {
+                  const d = get.result as { styleId?: string } | undefined
+                  db.close()
+                  resolve(d?.styleId ?? null)
+                }
+              }
+            }),
+        ),
+      )
+      .toBe(expectedStyleId)
+  }
+
+  // 路径 1：已有默认单人照片草稿 -> 打开另一单人落地页 -> 不操作直接登录 -> 回来仍是落地页风格
+  const ctx1 = await browser.newContext()
+  try {
+    const page = await ctx1.newPage()
+    await page.goto('/')
+    await ready(page)
+    await page.getByTestId('photo-input').setInputFiles(PHOTO)
+    await expect(page.getByText(en.generator.uploaded)).toBeVisible()
+    await pollDraftStyle(page, featuredStyle.id)
+
+    await page.goto(`/${otherLanding!.slug}`)
+    await ready(page)
+    await expect(page.getByTestId(`style-${otherSolo!.id}`)).toHaveAttribute('aria-checked', 'true')
+    await pollDraftStyle(page, otherSolo!.id)
+
+    await page.getByTestId('generator-sign-up').click()
+    await expect(page).toHaveURL(/\/sign-in/)
+    await page.getByTestId('dev-email').fill(uniqueEmail('draft-sync-1'))
+    await page.getByTestId('dev-login').click()
+    await expect(page).toHaveURL(`${ORIGIN}/${otherLanding!.slug}`)
+    await ready(page)
+    await expect(page.getByTestId(`style-${otherSolo!.id}`)).toHaveAttribute('aria-checked', 'true')
+  } finally {
+    await ctx1.close()
+  }
+
+  // 路径 2：首页无图点双人标签 -> 登录恢复双人 -> 点 Hero 单人标签切回单人 6s -> 买最低单人包回 /#create 不再要求买双人包
+  const ctx2 = await browser.newContext()
+  try {
+    const page = await ctx2.newPage()
+    await page.goto('/')
+    await ready(page)
+    await page.getByTestId(`hero-tab-${duoStyle!.id}`).click()
+    await expect(page.getByTestId(`style-${duoStyle!.id}`)).toHaveAttribute('aria-checked', 'true')
+    await pollDraftStyle(page, duoStyle!.id)
+
+    await page.getByTestId('generator-sign-up').click()
+    await expect(page).toHaveURL(/\/sign-in/)
+    await page.getByTestId('dev-email').fill(uniqueEmail('draft-sync-2'))
+    await page.getByTestId('dev-login').click()
+    await expect(page).toHaveURL(`${ORIGIN}/`)
+    await ready(page)
+    await expect(page.getByTestId(`style-${duoStyle!.id}`)).toHaveAttribute('aria-checked', 'true')
+
+    // 点 Hero 标签改回单人默认档，草稿必须同步更新
+    await page.getByTestId(`hero-tab-${featuredStyle.id}`).click()
+    await expect(page.getByTestId(`style-${featuredStyle.id}`)).toHaveAttribute('aria-checked', 'true')
+    await pollDraftStyle(page, featuredStyle.id)
+
+    // 买单人 6s 最低包 -> 付款成功点回 /#create -> 保持单人且按钮是生成（而非再次催付）
+    await page.getByTestId('generator-buy').click()
+    await expect(page.getByTestId('mock-checkout')).toBeVisible()
+    await page.getByTestId('mock-pay').click()
+    await expect(page.getByTestId('checkout-result')).toHaveAttribute('data-status', 'paid')
+    await page.getByTestId('checkout-result').locator('a[href$="#create"]').click()
+    await ready(page)
+    await expect(page.getByTestId(`style-${featuredStyle.id}`)).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByTestId('generate')).toBeVisible()
+    await expect(page.getByTestId('generator-buy')).toBeHidden()
+  } finally {
+    await ctx2.close()
+  }
+
+  // 路径 3：落地页无照片改选双人 -> 登录回来仍保持双人
+  const ctx3 = await browser.newContext()
+  try {
+    const page = await ctx3.newPage()
+    await page.goto(`/${otherLanding!.slug}`)
+    await ready(page)
+    await page.getByTestId(`style-${duoStyle!.id}`).click()
+    await expect(page.getByTestId(`style-${duoStyle!.id}`)).toHaveAttribute('aria-checked', 'true')
+    await pollDraftStyle(page, duoStyle!.id)
+
+    await page.getByTestId('generator-sign-up').click()
+    await expect(page).toHaveURL(/\/sign-in/)
+    await page.getByTestId('dev-email').fill(uniqueEmail('draft-sync-3'))
+    await page.getByTestId('dev-login').click()
+    await expect(page).toHaveURL(`${ORIGIN}/${otherLanding!.slug}`)
+    await ready(page)
+    await expect(page.getByTestId(`style-${duoStyle!.id}`)).toHaveAttribute('aria-checked', 'true')
+  } finally {
+    await ctx3.close()
+  }
 })

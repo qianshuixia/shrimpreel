@@ -7,7 +7,7 @@ import { ledgerStatements } from './credits'
 import { getOrderProvider } from './payments'
 import type { SubscriptionRef } from './payments/types'
 import type { SubscriptionRow, UserRow } from './types'
-import { ApiError, isUniqueConstraintError, nowIso } from './util'
+import { ApiError, isCheckConstraintError, isUniqueConstraintError, nowIso } from './util'
 
 const DAY_MS = 86400_000
 
@@ -131,8 +131,14 @@ export async function grantDueSubscriptions(env: Env, options: { now?: number; u
   let granted = 0
   for (const sub of rows.results) {
     if (sub.status !== 'active' || sub.order_status !== 'paid' || !sub.current_order_id || !sub.current_period_start || !sub.current_period_end) {
-      await db.prepare('UPDATE subscriptions SET next_grant_at = NULL, updated_at = ? WHERE id = ? AND grants_done = ?')
-        .bind(now, sub.id, sub.grants_done)
+      // 完整并发校验：仅当订阅状态、当期订单与周期仍匹配快照时才清空 next_grant_at，防止覆盖新周期补发计划
+      await db
+        .prepare(
+          `UPDATE subscriptions SET next_grant_at = NULL, updated_at = ?
+           WHERE id = ? AND grants_done = ? AND status = ?
+             AND current_order_id IS ? AND current_period_start IS ? AND current_period_end IS ?`,
+        )
+        .bind(now, sub.id, sub.grants_done, sub.status, sub.current_order_id, sub.current_period_start, sub.current_period_end)
         .run()
       continue
     }
@@ -152,22 +158,32 @@ export async function grantDueSubscriptions(env: Env, options: { now?: number; u
             note: `${sub.plan_id} month ${k + 1}`,
             expiresAt: window.expiresAt,
           }),
-          // 订单的 credits 记“已发放的积分”，退款按它回收
+          // 订单的 credits 记“已发放的积分”，并强制断言订单仍为 paid（若并发已全额退款则整个补发事务回滚）
           db.prepare(`UPDATE orders SET credits = credits + ?, updated_at = ? WHERE id = ? AND status = 'paid'`)
             .bind(sub.credits_per_month, now, sub.current_order_id),
+          db.prepare('INSERT INTO credit_guard (ok) SELECT changes() = 1'),
+          db.prepare('DELETE FROM credit_guard'),
         )
       }
       next = nextGrantAt(sub, k + 1)
+      // 并发校验：确认订阅仍处于 active 且当期订单与周期未被续费/状态事件改写，否则整笔补发回滚
       statements.push(
-        db.prepare('UPDATE subscriptions SET grants_done = ?, next_grant_at = ?, updated_at = ? WHERE id = ? AND grants_done = ?')
-          .bind(k + 1, next, now, sub.id, k),
+        db
+          .prepare(
+            `UPDATE subscriptions SET grants_done = ?, next_grant_at = ?, updated_at = ?
+             WHERE id = ? AND grants_done = ? AND status = 'active'
+               AND current_order_id = ? AND current_period_start = ? AND current_period_end = ?`,
+          )
+          .bind(k + 1, next, now, sub.id, k, sub.current_order_id, sub.current_period_start, sub.current_period_end),
+        db.prepare('INSERT INTO credit_guard (ok) SELECT changes() = 1'),
+        db.prepare('DELETE FROM credit_guard'),
       )
       try {
         await db.batch(statements)
         if (window.expiresAt > now) granted += 1
       } catch (error) {
-        // 并发的另一轮已经发过这个月
-        if (!isUniqueConstraintError(error)) throw error
+        // 并发的另一轮已发过这个月，或订阅周期/状态在补发瞬间已变化
+        if (!isUniqueConstraintError(error) && !isCheckConstraintError(error)) throw error
         break
       }
       k += 1

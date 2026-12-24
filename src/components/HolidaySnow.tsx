@@ -357,5 +357,5 @@ function HolidaySnowCanvas() {
     }
   }, [])
 
-  return <canvas ref={canvasRef} aria-hidden className="pointer-events-none absolute inset-0 h-full w-full" />
+  return <canvas ref={canvasRef} aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-screen max-h-full w-full" />
 }

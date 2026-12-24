@@ -1,6 +1,9 @@
 // Umami 同域代理：页面只加载本站的 /s/script.js，上报也发到 /s/api/send，
 // 实例地址（UMAMI_ORIGIN）只存在于 Worker，网页源码和 JS 里看不到
 
+import { readTextBounded } from './http'
+import { ApiError } from './util'
+
 const SCRIPT_PATH = '/s/script.js'
 const SEND_PATH = '/s/api/send'
 const MAX_BODY_BYTES = 16 * 1024
@@ -64,8 +67,13 @@ async function proxySend(request: Request, origin: string, env: Env): Promise<Re
     const { success } = await env.PUBLIC_LIMITER.limit({ key: `umami:${ip ?? 'local'}` })
     if (!success) return text('Too many requests', 429)
   }
-  const raw = await request.text()
-  if (new TextEncoder().encode(raw).byteLength > MAX_BODY_BYTES) return text('Payload too large', 413)
+  let raw: string
+  try {
+    raw = await readTextBounded(request, MAX_BODY_BYTES)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 413) return text('Payload too large', 413)
+    return text('Invalid body', 400)
+  }
   let body: unknown
   try {
     body = JSON.parse(raw)
@@ -77,8 +85,9 @@ async function proxySend(request: Request, origin: string, env: Env): Promise<Re
   // 只统计正式环境：本地 dev、e2e 和 staging 的 vars 与生产相同，不拦会把测试流量报进正式实例。
   // 返回 disabled 让跟踪脚本在本页停止上报
   if (env.APP_ENV !== 'production') return json({ disabled: true })
-  // 后台页面不统计：路径里有订单号、用户 ID，也不是访客流量
-  if (isAdminUrl(payload.url)) return json({})
+  // 后台与隐私/交易/扫码传图路径不统计，其余路径剥离 query 和 hash 防止敏感参数外泄
+  if (isPrivateAnalyticsUrl(payload.url)) return json({})
+  if (typeof payload.url === 'string') payload.url = stripUrlQueryAndHash(payload.url)
   // Umami 看到 payload.ip 会用它查国家、计算访客；不写则会用 Worker 的出口 IP。本地开发没有这个头。
   // 带 payload.ip 时 Umami 跳过请求头里的地区信息、改查 GeoLite2 库，实例没有库会返回 500（Vercel 上要设 BUILD_GEO=1）。
   // 不能改用 CF-IPCountry 请求头：Worker 发往非 Cloudflare 源站时它会被删掉，Vercel 的 x-vercel-ip-country 又只反映 Worker 出口
@@ -108,13 +117,24 @@ async function proxySend(request: Request, origin: string, env: Env): Promise<Re
   }
 }
 
-function isAdminUrl(url: unknown) {
+const PRIVATE_ANALYTICS_PATH = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:admin|dashboard|checkout|phone-upload|v)(?:\/|$)/i
+
+function isPrivateAnalyticsUrl(url: unknown) {
   if (typeof url !== 'string') return false
   try {
     const { pathname } = new URL(url, 'https://site.invalid')
-    return pathname === '/admin' || pathname.startsWith('/admin/')
+    return PRIVATE_ANALYTICS_PATH.test(pathname)
   } catch {
     return false
+  }
+}
+
+function stripUrlQueryAndHash(url: string) {
+  try {
+    const parsed = new URL(url, 'https://site.invalid')
+    return parsed.pathname
+  } catch {
+    return url.split(/[?#]/)[0] ?? '/'
   }
 }
 

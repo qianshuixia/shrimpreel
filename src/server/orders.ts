@@ -1,5 +1,11 @@
 import { findPlan, site } from '#/config/site'
-import { alignSubscriptionGrantStatement, clawbackStatements, ledgerStatements } from './credits'
+import {
+  alignSubscriptionGrantStatement,
+  clawbackStatements,
+  clearDisputePendingClawbackStatement,
+  finalizeDisputePendingClawbackStatement,
+  ledgerStatements,
+} from './credits'
 import { notifyDispute, notifyOrderPaid } from './notifications'
 import { getOrderProvider } from './payments'
 import { referralClawbackStatements, referralRewardStatements } from './referrals'
@@ -79,6 +85,25 @@ async function applyEvent(env: Env, provider: PaymentProviderId, event: PaymentE
 
   const order = await findOrder(db, provider, event)
   if (!order) {
+    // 退款/争议明确携带了支付号但找不到对应订单（例如续费退款早于续费扣款到达、无 orderId 的退款早于付款回调到达、
+    // 或无支付凭证的 failed 订单先收到退款）：若元数据指向本站订单，或本站存在该支付商的 pending 订单 / 无凭证 failed 订单 / 订阅记录，
+    // 抛错返 5xx（记 failed，不被永久 ignored 去重）让支付商重试，待扣款落库建立支付号映射后重放命中
+    if ((event.kind === 'refunded' || event.kind === 'disputed') && event.providerPaymentId) {
+      const hasMatchingContext = event.orderId
+        ? await db.prepare('SELECT id FROM orders WHERE id = ? AND provider = ?').bind(event.orderId, provider).first<{ id: string }>()
+        : await db
+            .prepare(
+              `SELECT 1 AS hit FROM orders WHERE provider = ?1 AND (status = 'pending' OR (status = 'failed' AND provider_payment_id IS NULL))
+               UNION ALL
+               SELECT 1 AS hit FROM subscriptions WHERE provider = ?1
+               LIMIT 1`,
+            )
+            .bind(provider)
+            .first<{ hit: number }>()
+      if (hasMatchingContext) {
+        throw new Error(`${event.kind} before payment: payment ${event.providerPaymentId} not found yet`)
+      }
+    }
     // 退款、失败事件找不到订单不影响用户；付了款却找不到订单要人工核对。metadata 标明是别的站下的单就忽略
     if (event.kind !== 'paid') return { status: 'ignored', orderId: null, note: 'order not found' }
     if (event.site && event.site !== site.domain) return { status: 'ignored', orderId: null, note: `order of another site: ${event.site}` }
@@ -220,47 +245,90 @@ async function applyDispute(env: Env, order: OrderRow, event: DisputeEvent): Pro
             )
             .bind(now, order.id),
           db.prepare(`UPDATE orders SET dispute_status = 'lost', updated_at = ? WHERE id = ?`).bind(now, order.id),
+          finalizeDisputePendingClawbackStatement(db, order.user_id, order.id),
         ],
         referral,
       )
       return { status: 'processed', orderId: order.id }
     }
     // won / closed：补回积分。只在订单仍是 paid 且没退过款时补（已退款的钱已经给了买家，不能再给积分）；
-    // 订阅积分按期作废，补回的积分沿用原批次的到期时间，已过期就不补
-    if (order.dispute_status === 'lost') return { status: 'ignored', orderId: order.id, note: 'dispute already lost' }
-    let restore = same && order.dispute_status === 'open' && order.dispute_credits > 0 && order.status === 'paid' && order.refunded_amount_cents === 0 ? order.dispute_credits : 0
-    let expiresAt: string | null = null
-    if (restore > 0 && order.subscription_id) {
-      expiresAt = await db
-        .prepare(`SELECT MAX(expires_at) AS expires_at FROM credit_grants WHERE ref_id = ? AND source = 'subscription'`)
-        .bind(order.id)
-        .first<string>('expires_at')
-      if (!expiresAt || expiresAt <= now) restore = 0
+    // 订阅积分按期作废，补回的积分沿用原批次的到期时间，已过期就不补。
+    // 使用 CAS 循环对参与恢复计算的全部订单字段做事务内校验，防止与失败退分累加 dispute_credits 或并发退款交错导致丢分或超发
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const current =
+        attempt === 0
+          ? order
+          : await db.prepare('SELECT * FROM orders WHERE id = ?').bind(order.id).first<OrderRow>()
+      if (!current) return { status: 'ignored', orderId: order.id, note: 'order not found' }
+      if (current.dispute_status === 'lost') return { status: 'ignored', orderId: current.id, note: 'dispute already lost' }
+      if (current.dispute_status === 'won' && current.dispute_id === event.disputeId) {
+        return { status: 'duplicate', orderId: current.id }
+      }
+      if (current.dispute_status === 'open' && current.dispute_id && current.dispute_id !== event.disputeId) {
+        return { status: 'ignored', orderId: current.id, note: 'different dispute already open' }
+      }
+      const sameCurrent = current.dispute_id === event.disputeId
+      let restore =
+        sameCurrent && current.dispute_status === 'open' && current.dispute_credits > 0 && current.status === 'paid' && current.refunded_amount_cents === 0
+          ? current.dispute_credits
+          : 0
+      let expiresAt: string | null = null
+      if (restore > 0 && current.subscription_id) {
+        expiresAt = await db
+          .prepare(`SELECT MAX(expires_at) AS expires_at FROM credit_grants WHERE ref_id = ? AND source = 'subscription'`)
+          .bind(current.id)
+          .first<string>('expires_at')
+        if (!expiresAt || expiresAt <= now) restore = 0
+      }
+      try {
+        await db.batch([
+          ...(restore > 0
+            ? ledgerStatements(db, {
+                userId: current.user_id,
+                delta: restore,
+                reason: 'dispute_won',
+                refId: current.id,
+                idempotencyKey: `dispute_won:${event.disputeId}`,
+                note: `dispute ${event.stage} ${event.disputeId}`,
+                expiresAt,
+              })
+            : []),
+          clearDisputePendingClawbackStatement(db, current.user_id, current.id),
+          // 没见过 opened 事件（丢失或乱序）时直接记下争议，没有积分可补
+          db
+            .prepare(
+              `UPDATE orders SET refunded_credits = MAX(0, refunded_credits - ?1), dispute_id = ?2, dispute_status = 'won',
+               disputed_at = COALESCE(disputed_at, ?3), updated_at = ?3
+               WHERE id = ?4
+                 AND status = ?5
+                 AND refunded_amount_cents = ?6
+                 AND dispute_credits = ?7
+                 AND COALESCE(dispute_status, '') = ?8
+                 AND COALESCE(dispute_id, '') = ?9`,
+            )
+            .bind(
+              restore,
+              event.disputeId,
+              now,
+              current.id,
+              current.status,
+              current.refunded_amount_cents,
+              current.dispute_credits,
+              current.dispute_status ?? '',
+              current.dispute_id ?? '',
+            ),
+          db.prepare('INSERT INTO credit_guard (ok) SELECT changes() = 1'),
+          db.prepare('DELETE FROM credit_guard'),
+        ])
+        return { status: 'processed', orderId: current.id, credits: restore }
+      } catch (err) {
+        // CAS 冲突时继续重试；耗尽后跳出循环抛出普通 Error，避免被外层 catch 误判为 duplicate 导致事件被永久去重
+        if (isCheckConstraintError(err)) continue
+        if (isUniqueConstraintError(err)) return { status: 'duplicate', orderId: current.id }
+        throw err
+      }
     }
-    await db.batch([
-      ...(restore > 0
-        ? ledgerStatements(db, {
-            userId: order.user_id,
-            delta: restore,
-            reason: 'dispute_won',
-            refId: order.id,
-            idempotencyKey: `dispute_won:${event.disputeId}`,
-            note: `dispute ${event.stage} ${event.disputeId}`,
-            expiresAt,
-          })
-        : []),
-      // 没见过 opened 事件（丢失或乱序）时直接记下争议，没有积分可补
-      db
-        .prepare(
-          `UPDATE orders SET refunded_credits = refunded_credits - ?1, dispute_id = ?2, dispute_status = 'won',
-           disputed_at = COALESCE(disputed_at, ?3), updated_at = ?3
-           WHERE id = ?4 AND (dispute_status IS NULL OR dispute_status != 'lost') AND (dispute_status != 'open' OR dispute_id = ?2 OR dispute_id IS NULL)`,
-        )
-        .bind(restore, event.disputeId, now, order.id),
-      db.prepare('INSERT INTO credit_guard (ok) SELECT changes() = 1'),
-      db.prepare('DELETE FROM credit_guard'),
-    ])
-    return { status: 'processed', orderId: order.id, credits: restore }
+    throw new Error('dispute won retry exhausted')
   } catch (error) {
     // 幂等键冲突：同一争议的积分变动已经落库（并发重复投递）
     if (isUniqueConstraintError(error) || isCheckConstraintError(error)) return { status: 'duplicate', orderId: order.id }
@@ -363,6 +431,13 @@ async function applyFraudWarning(env: Env, order: OrderRow): Promise<Fulfillment
           { providerSubscriptionId: sub.provider_subscription_id, providerCustomerId: sub.provider_customer_id },
           'cancel subscription after fraud warning failed',
         )
+      }
+    }
+    if (result.status !== 'succeeded') {
+      return {
+        status: 'processed',
+        orderId: order.id,
+        note: `已自动提交全额退款${result.refundId ? ` ${result.refundId}` : ''}（${result.status}，待支付商确认 succeeded 后完成记账与积分回收）`,
       }
     }
     await refundOrder(env.DB, order, {
@@ -676,84 +751,113 @@ async function applySubscriptionRenewal(
 }
 
 // 订阅状态事件：只更新事件里给出的字段；事件时间早于已应用的状态时丢弃（webhook 可能乱序，本地取消也会推进 state_at）。
+// 对 current_order_id / 周期 / grants_done 加乐观锁，防止与续费扣款回调并发时覆写新一期的 next_grant_at；冲突后重读重算一次。
 // 支付商发起的换套餐按新套餐更新每月积分和价格，下次续费按新价格核对
 async function applySubscriptionState(env: Env, provider: PaymentProviderId, event: SubscriptionEvent): Promise<FulfillmentResult> {
   const db = env.DB
-  const sub = await findSubscription(db, provider, event.providerSubscriptionId)
-  if (!sub) {
-    if (event.site && event.site !== site.domain) return { status: 'ignored', orderId: null, note: `subscription of another site: ${event.site}` }
-    // 首付的付款事件还没到（或首付核对不符没建订阅）：状态以之后的扣款为准
-    return { status: 'ignored', orderId: null, note: 'subscription not found' }
-  }
   const occurredAt = event.occurredAt && !Number.isNaN(Date.parse(event.occurredAt)) ? new Date(event.occurredAt).toISOString() : null
-  if (occurredAt && sub.state_at && occurredAt < sub.state_at) {
-    return { status: 'ignored', orderId: sub.current_order_id, note: 'stale subscription event' }
-  }
-  const now = nowIso()
   const products = providerProducts(env, provider)
-  const planId = event.planId ?? Object.keys(products).find((id) => event.productId && products[id] === event.productId) ?? null
-  const plan = planId && planId !== sub.plan_id ? findPlan(planId) : undefined
-  const next = {
-    ...sub,
-    status: event.status ?? sub.status,
-    cancel_at_period_end: event.cancelAtPeriodEnd === null ? sub.cancel_at_period_end : event.cancelAtPeriodEnd ? 1 : 0,
-    current_period_start: event.periodStart ?? sub.current_period_start,
-    current_period_end: event.periodEnd ?? sub.current_period_end,
-    provider_customer_id: event.providerCustomerId ?? sub.provider_customer_id,
-    ...(plan ? { plan_id: plan.id, interval: plan.interval, credits_per_month: plan.credits, amount_cents: plan.priceCents, currency: plan.currency } : {}),
-  }
-  const ended = next.status === 'canceled' || next.status === 'expired'
-  // 年付补发和当期积分的到期时间跟着周期走：同一期内的校正（付款时推算的周期与支付商相差几小时，
-  // Waffo 的周期还只到日期）重算下次补发、对齐当期批次的到期时间；已经是新的一期（续费扣款还没到）先停发，等扣款入账时重新开始
-  let nextGrant = sub.next_grant_at
-  let align: D1PreparedStatement | null = null
-  if (ended) nextGrant = null
-  else if (
-    (next.current_period_start !== sub.current_period_start || next.current_period_end !== sub.current_period_end) &&
-    next.current_period_start &&
-    next.current_period_end
-  ) {
-    const sameCycle = sub.current_period_start && Math.abs(Date.parse(next.current_period_start) - Date.parse(sub.current_period_start)) < 2 * 86400_000
-    nextGrant = sameCycle ? nextGrantAt(next, sub.grants_done) : null
-    if (sameCycle && sub.current_order_id && sub.grants_done > 0) {
-      align = alignSubscriptionGrantStatement(db, {
-        subscriptionId: sub.id,
-        orderId: sub.current_order_id,
-        periodStart: next.current_period_start,
-        periodEnd: next.current_period_end,
-        expiresAt: grantWindow(next, sub.grants_done - 1).expiresAt,
-      })
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const sub = await findSubscription(db, provider, event.providerSubscriptionId)
+    if (!sub) {
+      if (event.site && event.site !== site.domain) return { status: 'ignored', orderId: null, note: `subscription of another site: ${event.site}` }
+      // 首付的付款事件还没到（或首付核对不符没建订阅）：状态以之后的扣款为准
+      return { status: 'ignored', orderId: null, note: 'subscription not found' }
     }
+    if (occurredAt && sub.state_at && occurredAt < sub.state_at) {
+      return { status: 'ignored', orderId: sub.current_order_id, note: 'stale subscription event' }
+    }
+    const now = nowIso()
+    const planId = event.planId ?? Object.keys(products).find((id) => event.productId && products[id] === event.productId) ?? null
+    const plan = planId && planId !== sub.plan_id ? findPlan(planId) : undefined
+    const next = {
+      ...sub,
+      status: event.status ?? sub.status,
+      cancel_at_period_end: event.cancelAtPeriodEnd === null ? sub.cancel_at_period_end : event.cancelAtPeriodEnd ? 1 : 0,
+      current_period_start: event.periodStart ?? sub.current_period_start,
+      current_period_end: event.periodEnd ?? sub.current_period_end,
+      provider_customer_id: event.providerCustomerId ?? sub.provider_customer_id,
+      ...(plan ? { plan_id: plan.id, interval: plan.interval, credits_per_month: plan.credits, amount_cents: plan.priceCents, currency: plan.currency } : {}),
+    }
+    const ended = next.status === 'canceled' || next.status === 'expired'
+    // 年付补发和当期积分的到期时间跟着周期走：同一期内的校正（付款时推算的周期与支付商相差几小时，
+    // Waffo 的周期还只到日期）重算下次补发、对齐当期批次的到期时间；已经是新的一期（续费扣款还没到）先停发，等扣款入账时重新开始
+    let nextGrant = sub.next_grant_at
+    let align: D1PreparedStatement | null = null
+    if (ended) nextGrant = null
+    else if (
+      (next.current_period_start !== sub.current_period_start || next.current_period_end !== sub.current_period_end) &&
+      next.current_period_start &&
+      next.current_period_end
+    ) {
+      const sameCycle = sub.current_period_start && Math.abs(Date.parse(next.current_period_start) - Date.parse(sub.current_period_start)) < 2 * 86400_000
+      nextGrant = sameCycle ? nextGrantAt(next, sub.grants_done) : null
+      if (sameCycle && sub.current_order_id && sub.grants_done > 0) {
+        align = alignSubscriptionGrantStatement(db, {
+          subscriptionId: sub.id,
+          orderId: sub.current_order_id,
+          periodStart: next.current_period_start,
+          periodEnd: next.current_period_end,
+          expiresAt: grantWindow(next, sub.grants_done - 1).expiresAt,
+        })
+      }
+    }
+    const update = db
+      .prepare(
+        `UPDATE subscriptions SET status = ?, cancel_at_period_end = ?, current_period_start = ?, current_period_end = ?,
+         provider_customer_id = ?, plan_id = ?, interval = ?, credits_per_month = ?, amount_cents = ?, currency = ?,
+         next_grant_at = ?, ended_at = ?, state_at = COALESCE(?, state_at), updated_at = ?
+         WHERE id = ? AND (state_at IS NULL OR ? IS NULL OR state_at <= ?)
+           AND current_order_id IS ? AND current_period_start IS ? AND current_period_end IS ? AND grants_done = ?`,
+      )
+      .bind(
+        next.status,
+        next.cancel_at_period_end,
+        next.current_period_start,
+        next.current_period_end,
+        next.provider_customer_id,
+        next.plan_id,
+        next.interval,
+        next.credits_per_month,
+        next.amount_cents,
+        next.currency,
+        nextGrant,
+        ended ? (sub.ended_at ?? now) : null,
+        occurredAt,
+        now,
+        sub.id,
+        occurredAt,
+        occurredAt,
+        sub.current_order_id,
+        sub.current_period_start,
+        sub.current_period_end,
+        sub.grants_done,
+      )
+    if (align) {
+      try {
+        await db.batch([
+          update,
+          db.prepare('INSERT INTO credit_guard (ok) SELECT changes() = 1'),
+          db.prepare('DELETE FROM credit_guard'),
+          align,
+        ])
+        return { status: 'processed', orderId: sub.current_order_id }
+      } catch (err) {
+        if (isCheckConstraintError(err)) continue
+        throw err
+      }
+    }
+    const [result] = await db.batch([update])
+    if (result!.meta.changes) return { status: 'processed', orderId: sub.current_order_id }
+    // 未更新可能是并发续费或补发推进了 current_order_id / 周期 / grants_done，下一轮重读再算
   }
-  const update = db
-    .prepare(
-      `UPDATE subscriptions SET status = ?, cancel_at_period_end = ?, current_period_start = ?, current_period_end = ?,
-       provider_customer_id = ?, plan_id = ?, interval = ?, credits_per_month = ?, amount_cents = ?, currency = ?,
-       next_grant_at = ?, ended_at = ?, state_at = COALESCE(?, state_at), updated_at = ?
-       WHERE id = ? AND (state_at IS NULL OR ? IS NULL OR state_at <= ?)`,
-    )
-    .bind(
-      next.status,
-      next.cancel_at_period_end,
-      next.current_period_start,
-      next.current_period_end,
-      next.provider_customer_id,
-      next.plan_id,
-      next.interval,
-      next.credits_per_month,
-      next.amount_cents,
-      next.currency,
-      nextGrant,
-      ended ? (sub.ended_at ?? now) : null,
-      occurredAt,
-      now,
-      sub.id,
-      occurredAt,
-      occurredAt,
-    )
-  const [result] = await db.batch(align ? [update, align] : [update])
-  if (!result!.meta.changes) return { status: 'ignored', orderId: sub.current_order_id, note: 'stale subscription event' }
-  return { status: 'processed', orderId: sub.current_order_id }
+  const latest = await findSubscription(db, provider, event.providerSubscriptionId)
+  if (!latest) return { status: 'ignored', orderId: null, note: 'subscription not found' }
+  if (occurredAt && latest.state_at && occurredAt < latest.state_at) {
+    return { status: 'ignored', orderId: latest.current_order_id, note: 'stale subscription event' }
+  }
+  throw new Error('subscription state concurrent update conflict')
 }
 
 export interface RefundInput {
@@ -764,14 +868,20 @@ export interface RefundInput {
 }
 
 // 按退款金额占实收金额的比例回收积分（最多扣到 0），累计退满后订单置为 refunded，否则保持 paid。
-// 返回 false 表示订单不可退或这笔退款已处理过。
-export async function refundOrder(db: D1Database, order: OrderRow, refund: RefundInput) {
-  const plan = planRefund(order, refund)
-  if (!plan) return false
-  const now = nowIso()
-  const referral = await referralClawbackStatements(db, order, now)
-  try {
-    await batchWithOptional(db, [
+// 对 refunded_amount_cents / refunded_credits 做事务内乐观锁（credit_guard），并发多笔部分退款冲突时自动重读最新订单重算，
+// 保证退满必切换 refunded 且不会基于旧快照超额回收积分。返回 false 表示订单不可退或这笔退款已处理过。
+export async function refundOrder(db: D1Database, initialOrder: OrderRow, refund: RefundInput) {
+  let order: OrderRow | null = initialOrder
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt > 0) {
+      order = await db.prepare('SELECT * FROM orders WHERE id = ?').bind(initialOrder.id).first<OrderRow>()
+    }
+    if (!order) return false
+    const plan = planRefund(order, refund)
+    if (!plan) return false
+    const now = nowIso()
+    const referral = await referralClawbackStatements(db, order, now)
+    const coreStatements = [
       ...clawbackStatements(db, {
         userId: order.user_id,
         maxAmount: plan.credits,
@@ -786,15 +896,33 @@ export async function refundOrder(db: D1Database, order: OrderRow, refund: Refun
       db
         .prepare(
           `UPDATE orders SET refunded_credits = refunded_credits + ?, refunded_amount_cents = refunded_amount_cents + ?,
-           status = ?, refunded_at = ?, updated_at = ? WHERE id = ? AND status = 'paid'`,
+           status = ?, refunded_at = ?, updated_at = ?
+           WHERE id = ? AND status = 'paid' AND credits = ? AND refunded_amount_cents = ? AND refunded_credits = ?`,
         )
-        .bind(plan.credits, plan.amountCents, plan.full ? 'refunded' : 'paid', now, now, order.id),
-    ], referral)
-  } catch (error) {
-    if (isUniqueConstraintError(error)) return false
-    throw error
+        .bind(
+          plan.credits,
+          plan.amountCents,
+          plan.full ? 'refunded' : 'paid',
+          now,
+          now,
+          order.id,
+          order.credits,
+          order.refunded_amount_cents,
+          order.refunded_credits,
+        ),
+      db.prepare('INSERT INTO credit_guard (ok) SELECT changes() = 1'),
+      db.prepare('DELETE FROM credit_guard'),
+    ]
+    try {
+      await batchWithOptional(db, coreStatements, referral)
+      return true
+    } catch (error) {
+      if (isUniqueConstraintError(error)) return false
+      if (isCheckConstraintError(error)) continue
+      throw error
+    }
   }
-  return true
+  throw new Error(`concurrent refund conflict on order ${initialOrder.id}`)
 }
 
 // 先带上可选语句（邀请奖励的发放或回收）执行；可选语句里的断言失败（并发下已被别的订单或退款处理）时去掉它们重试
@@ -850,8 +978,9 @@ export function planRefund(order: RefundableOrder, refund: Pick<RefundInput, 'am
 }
 
 async function findOrder(db: D1Database, provider: PaymentProviderId, event: Exclude<PaymentEvent, { kind: 'ignored' | 'subscription' }>) {
+  const hasSpecificPayment = (event.kind === 'refunded' || event.kind === 'disputed' || event.kind === 'fraud_warning') && Boolean(event.providerPaymentId)
   // 订阅续费的退款事件里 orderId 仍是首单号（checkout 元数据跟着订阅走），先按支付号找到具体那一期的订单
-  if ((event.kind === 'refunded' || event.kind === 'disputed' || event.kind === 'fraud_warning') && event.providerPaymentId) {
+  if (hasSpecificPayment) {
     const order = await db
       .prepare('SELECT * FROM orders WHERE provider = ? AND provider_payment_id = ?')
       .bind(provider, event.providerPaymentId)
@@ -863,7 +992,14 @@ async function findOrder(db: D1Database, provider: PaymentProviderId, event: Exc
       .prepare('SELECT * FROM orders WHERE id = ? AND provider = ?')
       .bind(event.orderId, provider)
       .first<OrderRow>()
-    if (order) return order
+    if (order) {
+      // 若退款/争议携带了明确的支付号，但按 orderId 查出的订单已绑定另一笔不同的支付号（典型：续费退款早于续费扣款到达，metadata 指向首单），
+      // 严禁误回退到首单，返回 null 交给上层抛错重试
+      if (hasSpecificPayment && order.provider_payment_id && order.provider_payment_id !== event.providerPaymentId) {
+        return null
+      }
+      return order
+    }
   }
   if ('providerPaymentId' in event && event.providerPaymentId) {
     const order = await db

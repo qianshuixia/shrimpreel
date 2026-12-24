@@ -4,6 +4,25 @@ Notable changes to the template. Derived sites pick them up with `git merge` fro
 
 中文说明在每条下方。
 
+## 2026-12-25
+
+### Security, billing concurrency hardening, and conversion UX
+
+- **Migration `0020_billing_hardening.sql`**: adds `credit_grants.pending_clawback`, `credit_grants.dispute_pending_clawback`, `generations.client_request_id` (with unique `(user_id, client_request_id)` index), and retention / `payment_events` query indexes.
+- **Billing & credits hardening**: pending clawbacks track only in-flight unrefunded generation allocations; `refundOrder`, `applyDispute` (`won`/`closed`), `applySubscriptionState`, and `grantDueSubscriptions` use CAS retries that propagate exhaustion errors so providers replay instead of silently dropping events; out-of-order refunds/disputes retain retry capability for subscriptions and unlinked `failed` orders; Stripe `fraud_warning` pending refunds stay `paid` until confirmed; `POST /api/generations` supports request-level idempotency via `clientRequestId`.
+- **Security & privacy**: strip URL fragments and `email`/`order` params from GA4 `page_location`, disable GA4 on `/phone-upload`, strip query/hash & private paths in Umami proxy; split phone handoff upload token vs desktop `takeToken` + `HttpOnly; SameSite=Strict` `handoff_sid` cookie with serialized panel init and atomic claim; enforce bounded body reads, Yir SSRF/size checks, 50MP max image pixel check, `no-cache` on private/share media, and immediate admin revocation on `ADMIN_EMAILS` removal.
+- **UX, performance & accessibility**: move one-time packs above subscriptions, prevent post-purchase double paywall, sync draft choices across sign-in/landing pages/checkout, lazy-mount off-screen homepage videos, reorder mobile hero above the fold with zero horizontal overflow, add direct share & same-style share return, and upgrade touch targets / keyboard ESC / safe-area handling.
+
+Upgrading a site: merge upstream, add the new content keys in `src/content/en.ts` and `src/content/zh.ts` (typecheck lists any missing key), and run `npm run db:migrate:remote` before deploying to apply `0020_billing_hardening.sql`.
+
+安全、账务并发加固与转化体验优化。
+- **迁移 `0020_billing_hardening.sql`**：新增 `credit_grants.pending_clawback`、`dispute_pending_clawback`、`generations.client_request_id`（含 `(user_id, client_request_id)` 唯一索引）及清理/对账索引。
+- **账务与并发状态机**：按在途未退分生成任务精准挂账待回收额度；退款、争议胜诉、订阅状态与年付补发全链路 CAS 重试且耗尽抛错触发重放；乱序退款/争议覆盖订阅与无凭证失败单；Stripe 欺诈预警 `pending` 退款不预退；生成提交支持 `clientRequestId` 请求级幂等。
+- **安全与隐私**：GA4 剥离 fragment 及 `email`/`order` 参数并在 `/phone-upload` 全路径停载，Umami 剥离敏感路径与参数；手机扫码拆分上传/取图令牌并绑定桌面 Cookie；加固请求体/Yir 字节与 SSRF 上限、50MP 像素上限、私有/分享媒体 `no-cache`、`ADMIN_EMAILS` 移出即时撤权。
+- **体验、性能与无障碍**：一次性包置顶、消除买后二次催付、全入口草稿同步、非首屏视频懒挂载、移动端首屏重排零溢出、成片直达分享与同款回流、44px 热区/ESC/安全区修复。
+
+站点升级：合并 upstream，按 typecheck 提示补齐 `src/content/en.ts` 与 `src/content/zh.ts` 新增文案键，**部署前先执行 `npm run db:migrate:remote` 应用 `0020_billing_hardening.sql`**。
+
 ## 2026-12-13
 
 ### Added: configurable default solo duration (`site.defaultDurationId`)

@@ -21,9 +21,43 @@ export async function rateLimit(limiter: RateLimit | undefined, key: string) {
   if (!success) throw new ApiError(429, 'rate_limited')
 }
 
-export async function readJson<T>(c: Context<AppContext>): Promise<Partial<T>> {
+const DEFAULT_JSON_MAX_BYTES = 256 * 1024
+
+// 流式有界读取请求体文本：先看 Content-Length 快速拒绝，再逐块累加字节，防止无 Content-Length 的大请求撑爆 Worker 内存
+export async function readTextBounded(request: Request, maxBytes: number): Promise<string> {
+  const declared = Number(request.headers.get('content-length'))
+  if (Number.isSafeInteger(declared) && declared > maxBytes) throw new ApiError(413, 'payload_too_large')
+  if (!request.body) return ''
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
   try {
-    const body = (await c.req.json()) as unknown
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        throw new ApiError(413, 'payload_too_large')
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const combined = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    combined.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(combined)
+}
+
+export async function readJson<T>(c: Context<AppContext>, maxBytes = DEFAULT_JSON_MAX_BYTES): Promise<Partial<T>> {
+  const raw = await readTextBounded(c.req.raw, maxBytes)
+  try {
+    const body = JSON.parse(raw) as unknown
     return body && typeof body === 'object' ? (body as Partial<T>) : {}
   } catch {
     throw new ApiError(400, 'invalid_json')

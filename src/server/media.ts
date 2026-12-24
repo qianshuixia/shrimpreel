@@ -132,9 +132,13 @@ export function sliceByteStream(body: ReadableStream<Uint8Array>, start: number,
 
 const ASSET_SIZE_CACHE_MAX = 128
 const ASSET_SIZE_CACHE = new Map<string, number>()
+// 避免同 Isolate 对仅存放在 Static Assets 里的 /demo/*.mp4 每次都重复打 R2 404 查询
+const R2_DEMO_MISS_TTL_MS = 5 * 60_000
+const R2_DEMO_MISS_CACHE = new Map<string, number>()
 
 export function resetDemoAssetSizeCache() {
   ASSET_SIZE_CACHE.clear()
+  R2_DEMO_MISS_CACHE.clear()
 }
 
 function cacheAssetSize(cacheKey: string | null, total: number) {
@@ -193,20 +197,26 @@ function countThroughStream(
   })
 }
 
-// P0-4：接管 Static Assets 下 /demo/*.mp4，优先读取 R2 demo/<name>，否则从 env.ASSETS 按 Range 切片输出 206 Partial Content
+// P0-4：接管 Static Assets 下 /demo/*.mp4，优先读取 R2 demo/<name>（404 负缓存 5 分钟防空打 R2），否则从 env.ASSETS 按 Range 切片输出 206 Partial Content
 export async function handleDemoVideoRequest(request: Request, env: Env, pathname: string): Promise<Response | null> {
   const match = DEMO_MP4_PATH.exec(pathname)
   if (!match) return null
   const cacheControl = 'public, max-age=604800'
-  const r2Response = await serveR2Object(env.MEDIA, `demo/${match[1]}`, request, { cacheControl })
-  if (r2Response.status !== 404) {
-    if (request.method === 'HEAD') {
-      await cancelResponseBody(r2Response)
-      return new Response(null, { status: r2Response.status, headers: r2Response.headers })
+  const r2Key = `demo/${match[1]}`
+  const missUntil = R2_DEMO_MISS_CACHE.get(r2Key) ?? 0
+  if (Date.now() >= missUntil) {
+    const r2Response = await serveR2Object(env.MEDIA, r2Key, request, { cacheControl })
+    if (r2Response.status !== 404) {
+      if (request.method === 'HEAD') {
+        await cancelResponseBody(r2Response)
+        return new Response(null, { status: r2Response.status, headers: r2Response.headers })
+      }
+      return r2Response
     }
-    return r2Response
+    await cancelResponseBody(r2Response)
+    if (R2_DEMO_MISS_CACHE.size >= ASSET_SIZE_CACHE_MAX) R2_DEMO_MISS_CACHE.clear()
+    R2_DEMO_MISS_CACHE.set(r2Key, Date.now() + R2_DEMO_MISS_TTL_MS)
   }
-  await cancelResponseBody(r2Response)
 
   if (!env.ASSETS) return null
   const asset = await env.ASSETS.fetch(new Request(new URL(pathname, request.url).toString(), { method: 'GET' }))
@@ -317,7 +327,10 @@ export async function readUploadForm(c: Context<AppContext>): Promise<FormData |
   return c.req.raw.formData().catch(() => null)
 }
 
-// 取出 file 字段，按大小和文件头魔数校验，返回字节与嗅探出的类型
+// 最大总像素数上限（50MP），防止极端尺寸解码炸弹消耗审核/上游资源
+export const MAX_IMAGE_PIXELS = 50_000_000
+
+// 取出 file 字段，按大小、文件头魔数和可信尺寸校验，返回字节与嗅探出的类型
 export async function readImageFile(form: FormData | null) {
   const file = form?.get('file')
   if (!file || typeof file === 'string') throw new ApiError(400, 'missing_file')
@@ -327,8 +340,11 @@ export async function readImageFile(form: FormData | null) {
   if (!contentType || !(site.upload.contentTypes as readonly string[]).includes(contentType)) {
     throw new ApiError(415, 'unsupported_file_type')
   }
+  const size = imageSize(bytes, contentType)
+  if (!size || !size.width || !size.height) throw new ApiError(415, 'unsupported_file_type')
+  if (size.width * size.height > MAX_IMAGE_PIXELS) throw new ApiError(413, 'file_too_large')
   // 太小 / 太窄太扁：浏览器端（src/lib/prepare-photo.ts）已经拦过，这里兜底旧页面和直接调接口的请求；放在审核前，不浪费 CPU
-  const problem = imageProblem(imageSize(bytes, contentType))
+  const problem = imageProblem(size)
   if (problem) throw new ApiError(422, problem)
   return { bytes, contentType }
 }

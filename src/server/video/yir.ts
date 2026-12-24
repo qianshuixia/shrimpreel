@@ -111,12 +111,84 @@ export function createYirProvider(env: Env): VideoProvider {
     return call<YirJob>('status', `/jobs/${id}`)
   }
 
+const MAX_SCENE_BYTES = 24 * 1024 * 1024
+const MAX_SCENE_REDIRECTS = 5
+
+function isPrivateSceneHost(hostname: string) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (host === 'localhost' || host === '::1' || host.endsWith('.local') || host.endsWith('.internal')) return true
+  if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) return true
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!ipv4) return false
+  const [a, b] = [Number(ipv4[1]), Number(ipv4[2])]
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+}
+
+function assertSafeSceneUrl(rawUrl: string) {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    throw new VideoProviderError('yir_scene_unsafe_url', 'invalid scene image url', false)
+  }
+  if (parsed.protocol !== 'https:' || isPrivateSceneHost(parsed.hostname)) {
+    throw new VideoProviderError('yir_scene_unsafe_url', `disallowed scene url: ${parsed.protocol}//${parsed.hostname}`, false)
+  }
+  return parsed.toString()
+}
+
+async function fetchBoundedSceneBytes(rawUrl: string): Promise<Uint8Array<ArrayBuffer>> {
+  let current = assertSafeSceneUrl(rawUrl)
+  for (let hop = 0; hop <= MAX_SCENE_REDIRECTS; hop++) {
+    const response = await fetch(current, { redirect: 'manual', signal: AbortSignal.timeout(25_000) })
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      await response.body?.cancel().catch(() => {})
+      if (!location || hop === MAX_SCENE_REDIRECTS) {
+        throw new VideoProviderError('yir_scene_download', `scene redirect failed: HTTP ${response.status}`, true)
+      }
+      current = assertSafeSceneUrl(new URL(location, current).toString())
+      continue
+    }
+    if (!response.ok) throw new VideoProviderError('yir_scene_download', `download scene failed: HTTP ${response.status}`, true)
+    const declared = Number(response.headers.get('content-length'))
+    if (Number.isSafeInteger(declared) && declared > MAX_SCENE_BYTES) {
+      await response.body?.cancel().catch(() => {})
+      throw new VideoProviderError('yir_scene_too_large', 'scene image exceeds size limit', false)
+    }
+    if (!response.body) return new Uint8Array(0)
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        total += value.byteLength
+        if (total > MAX_SCENE_BYTES) {
+          await reader.cancel().catch(() => {})
+          throw new VideoProviderError('yir_scene_too_large', 'scene image exceeds size limit', false)
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const bytes = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return bytes
+  }
+  throw new VideoProviderError('yir_scene_download', 'too many redirects downloading scene', true)
+}
+
   // 把合成图传进 Files API，返回 file_id；文件还在处理时返回 null，下次轮询再来。
   // 幂等键固定，重复调用拿回同一个文件；已经传完的不再 PUT
   async function uploadScene(generationId: string, url: string, mediaType: string) {
-    const download = await fetch(url, { signal: AbortSignal.timeout(25_000) })
-    if (!download.ok) throw new VideoProviderError('yir_scene_download', `download scene failed: HTTP ${download.status}`, true)
-    const bytes = new Uint8Array(await download.arrayBuffer())
+    const bytes = await fetchBoundedSceneBytes(url)
     const ext = mediaType === 'image/png' ? 'png' : mediaType === 'image/webp' ? 'webp' : 'jpg'
     const plan = await call<{ files?: YirUpload[] }>(
       'upload',

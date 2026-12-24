@@ -34,7 +34,7 @@ export function ConsentBanner({ ga4Id }: { ga4Id: string }) {
     <section
       aria-label={c.consent.title}
       data-testid="consent-banner"
-      className="fixed inset-x-2 bottom-2 z-40 rounded-(--card-radius) border border-line bg-card p-4 text-fg shadow-2xl sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-[360px] sm:p-5"
+      className="fixed inset-x-2 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-40 rounded-(--card-radius) border border-line bg-card p-4 text-fg shadow-2xl sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-[360px] sm:p-5"
     >
       <div className="flex items-start gap-3">
         <ShieldCheck className="mt-0.5 size-5 shrink-0 text-accent-text" aria-hidden />
@@ -51,7 +51,7 @@ export function ConsentBanner({ ga4Id }: { ga4Id: string }) {
           type="button"
           aria-label={c.consent.dismiss}
           title={c.consent.dismiss}
-          className="-mt-1 -mr-1 grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-bg-soft hover:text-fg"
+          className="-mt-2 -mr-2 grid size-11 shrink-0 place-items-center rounded-md text-muted hover:bg-bg-soft hover:text-fg"
           onClick={() => setOpen(false)}
         >
           <X className="size-4" />

@@ -31,26 +31,27 @@ const READ_CONSENT_JS =
   "if(c!=='granted'&&c!=='denied')c=document.documentElement.getAttribute('data-consent-default')==='granted'?'granted':'denied';"
 
 // <head> 内联脚本：先设默认同意状态，再排队 config；已同意（含地区默认同意）的访客直接加载 gtag.js。
-// Dodo 回跳成功页时会在 URL 上附带 ?email=<买家邮箱>；GA 禁止收集 PII，page_location 先去掉它
+// 手机扫码传图页的 URL fragment 含中转令牌，直接停载 GA4；其它页面统一剥离 hash 与 email/order 查询参数，防止令牌、PII 与订单号进入统计
 export function ga4BootstrapScript(ga4Id: string) {
   const id = JSON.stringify(ga4Id)
   return [
-    'window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}',
+    '(function(){if(/^\\/(?:[a-z]{2}(?:-[a-z]{2})?\\/)?phone-upload(?:\\/|$)/i.test(location.pathname))return;',
+    'window.dataLayer=window.dataLayer||[];window.gtag=function(){dataLayer.push(arguments)};',
     READ_CONSENT_JS,
-    "gtag('consent','default',{ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied',analytics_storage:c});",
-    "gtag('js',new Date());var u=new URL(location.href);u.searchParams.delete('email');",
-    `gtag('config',${id},{page_location:u.href});`,
-    `if(c==='granted'){var s=document.createElement('script');s.async=true;s.src=${JSON.stringify(GTAG_SRC)}+${id};document.head.appendChild(s)}`,
+    "window.gtag('consent','default',{ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied',analytics_storage:c});",
+    "window.gtag('js',new Date());var u=new URL(location.href);u.searchParams.delete('email');u.searchParams.delete('order');u.hash='';",
+    `window.gtag('config',${id},{page_location:u.href});`,
+    `if(c==='granted'){var s=document.createElement('script');s.async=true;s.src=${JSON.stringify(GTAG_SRC)}+${id};document.head.appendChild(s)}})()`,
   ].join('')
 }
 
 // <head> 内联脚本：Clarity 官方加载片段，加载前先给出同意状态。
-// 只在正式域名（含 www）上运行，本地开发、e2e 和 staging 不录制；/admin 不录制。
+// 只在正式域名（含 www）的公开页面运行，排除后台、个人中心、结账、手机传图和公开分享页
 // 依据 https://learn.microsoft.com/en-us/clarity/setup-and-installation/clarity-consent-api-v2
 export function clarityBootstrapScript(clarityId: string, domain: string) {
   const d = JSON.stringify(domain)
   return [
-    `(function(){var h=location.hostname;if(h!==${d}&&h!=='www.'+${d})return;if(location.pathname.indexOf('/admin')===0)return;`,
+    `(function(){var h=location.hostname;if(h!==${d}&&h!=='www.'+${d})return;if(/^\\/(?:[a-z]{2}(?:-[a-z]{2})?\\/)?(?:admin|dashboard|checkout|phone-upload|v)(?:\\/|$)/i.test(location.pathname))return;`,
     'window.clarity=window.clarity||function(){(window.clarity.q=window.clarity.q||[]).push(arguments)};',
     READ_CONSENT_JS,
     "window.clarity('consentv2',{ad_Storage:'denied',analytics_Storage:c});",
@@ -93,7 +94,8 @@ export function saveConsent(ga4Id: string, value: Consent) {
   const clarity = (window as unknown as { clarity?: Clarity }).clarity
   clarity?.('consentv2', { ad_Storage: 'denied', analytics_Storage: value })
   if (value === 'granted') {
-    if (ga4Id && !document.querySelector(`script[src^="${GTAG_SRC}"]`)) {
+    const isPhoneUpload = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?phone-upload(?:\/|$)/i.test(location.pathname)
+    if (ga4Id && !isPhoneUpload && !document.querySelector(`script[src^="${GTAG_SRC}"]`)) {
       const script = document.createElement('script')
       script.async = true
       script.src = GTAG_SRC + encodeURIComponent(ga4Id)

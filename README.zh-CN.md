@@ -54,7 +54,7 @@ npm run dev -- --host 127.0.0.1      # http://127.0.0.1:3000
 - 登录页在非 production 环境有“开发登录”（`POST /api/auth/dev-login`），production 返回 404。开发登录、mock 支付和 `/api/dev/*` 只接受本机直连：经过隧道或代理的请求（带 `cf-connecting-ip`、`X-Forwarded-For` 等头）一律返回 404。局域网里的人能伪造这些条件，所以不要用 `--host 0.0.0.0` 启动，也不要把 dev server 直接暴露到公网；联调 webhook 用 `scripts/webhook-proxy.mjs`（见下文）。
 - 本地默认 `MODERATION_PROVIDER=mock`：上传表单带 `mockOutcome=reject` 时模拟审核不通过。`TURNSTILE_SITE_KEY` 留空表示不启用人机验证。
 - `POST /api/dev/sweep {"days": 8}`（仅本机）：模拟 N 天后的清理，只处理当前登录用户的媒体，用来验证保留期。
-- `ADMIN_EMAILS` 里的邮箱登录后可进 `/admin`，本地默认是 `admin@example.com`。这些邮箱是在登录时被设为管理员的，之后从列表里删掉不会撤销角色，要同时在 `/admin/users` 的用户详情页点“取消管理员”。
+- `ADMIN_EMAILS` 里的邮箱登录后可进 `/admin`，本地默认是 `admin@example.com`。从列表移出（含清空）后，旧会话在运行时即刻收回管理员权限，下次登录同步降级并清理旧会话。
 - 本地发信只是模拟，不会真的发出，结果以发件箱为准：`GET /api/dev/emails?to=<邮箱>&ref=<订单号/举报编号>`（仅本机）。`POST /api/dev/takedown-reminders {"takedownId": "tdr_…", "hours": 37}` 模拟 N 小时后对某条举报跑一次超时提醒。
 - Windows：用 `--host 127.0.0.1` 启动，否则 Playwright 等工具连 `localhost` 可能解析到 IPv6 连不上。`npm install` 前先停掉 dev server，否则 `.wrangler` / miniflare 文件被占用会报 `EBUSY`。
 - `src/server.ts` 里的 `drainUnreadBody` 只在 dev 生效：当前 miniflare 5 beta 在 Worker 不读完请求体就返回时，会让同一连接上的下一个请求 500 `fetch failed`。升级 `@cloudflare/vite-plugin` 后可以去掉它，再用 `npm run test:e2e` 验证 CSRF 用例。
@@ -273,7 +273,7 @@ SMOKE_BASE_URL=https://video-template-staging.<子域名>.workers.dev SMOKE_EXPE
 - **成片分享**：用户在个人中心对自己的成片点“分享”，生成公开链接 `/v/<随机串>`（16 位，不可枚举，`/zh/v/…` 同样可用）。默认开启；`site.share.enabled` 设为 `false` 时按钮和页面都不出现，换脸、真人类站点建议关闭。
   - 分享页只有视频、AI 角标与声明、“我也做一条”按钮和举报入口，不显示作者信息，HTML 和接口里也没有视频 ID。响应头和 meta 都是 `noindex`，不进 sitemap。
   - 链接预览：开启分享时浏览器从成片截一帧，画成 1200×630 的 JPEG（左上角带 AI 标识）一起上传，作为 `og:image`，成片地址写进 `og:video`。封面和上传照片一样过图片审核（不通过返回 422 `share_rejected`）；截帧失败（浏览器解码不了、超时）时不带封面，用站点默认 OG 图。
-  - 媒体走 `/media/shares/<id>/video` 和 `/media/shares/<id>/poster.jpg`，支持 Range，`Cache-Control: public, max-age=300`，所以停止分享后已打开过的访客最多还能从缓存播放 5 分钟。
+  - 媒体走 `/media/shares/<id>/video` 和 `/media/shares/<id>/poster.jpg`，支持 Range 与 `Cache-Control: no-cache`，停止分享或下架后浏览器下次请求即刻失效。
   - 失效：停止分享后旧链接返回 404，再分享得到新链接；成片到期或因举报下架返回 410，封面随之删除，之后不能再分享；删除视频时封面一并删除。
   - 迁移 `0015_shares.sql` 给 `generations` 加了 `share_id`、`share_poster_key`、`shared_at`。导出我的数据包含分享链接和开启时间；功能开启时隐私政策多一节“分享的视频”。
 - **成本与毛利**：出片时把服务商成本写入 `generations.provider_cost_cents`：yir、NanoAPI 账单已结算时记实际扣费，其余按 `site.video` 里的单价估算。

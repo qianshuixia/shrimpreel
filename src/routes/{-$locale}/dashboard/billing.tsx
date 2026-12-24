@@ -58,9 +58,8 @@ function BillingPage() {
       .catch(() => setExpiring([]))
   }, [])
 
-  const error = orders.error ?? ledger.error
-  if (error) return <ErrorText code={error} />
-  if (!orders.items || !ledger.items) return <Spinner className="size-5" />
+  // 订单与积分明细彼此独立降级，任一接口失败不拖垮另一区块与订阅管理卡片
+  if (!orders.items && !orders.error && !ledger.items && !ledger.error) return <Spinner className="size-5" />
 
   return (
     <div className="grid gap-10 lg:grid-cols-2">
@@ -75,7 +74,11 @@ function BillingPage() {
       ) : null}
       <section>
         <h2 className="mb-4 font-display text-2xl">{b.orders}</h2>
-        {orders.items.length ? (
+        {orders.error ? (
+          <ErrorText code={orders.error} />
+        ) : !orders.items ? (
+          <Spinner className="size-5" />
+        ) : orders.items.length ? (
           <div className="card overflow-x-auto">
             <table className="table-admin" data-testid="orders-table">
               <thead>
@@ -123,7 +126,11 @@ function BillingPage() {
       </section>
       <section>
         <h2 className="mb-4 font-display text-2xl">{b.ledger}</h2>
-        {ledger.items.length ? (
+        {ledger.error ? (
+          <ErrorText code={ledger.error} />
+        ) : !ledger.items ? (
+          <Spinner className="size-5" />
+        ) : ledger.items.length ? (
           <div className="card overflow-x-auto">
             <table className="table-admin" data-testid="ledger-table">
               <thead>

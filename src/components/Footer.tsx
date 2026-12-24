@@ -129,7 +129,7 @@ export function SupportButton() {
       to="/contact"
       aria-label={c.support.label}
       title={c.support.label}
-      className="fixed right-5 bottom-5 z-30 grid size-12 place-items-center rounded-full bg-ink text-ink-fg shadow-lg transition hover:scale-105"
+      className="fixed right-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-30 grid size-11 place-items-center rounded-full bg-ink text-ink-fg shadow-lg transition hover:scale-105 sm:right-5 sm:bottom-5 sm:size-12"
     >
       <LifeBuoy className="size-5" />
     </LocalLink>

@@ -152,10 +152,11 @@ function ArticlePage({ article }: { article: Article }) {
             {c.guides.styleDemo}
           </h2>
           <div className={`mx-auto grid gap-3 sm:gap-4 ${style.examples.aiVersions.length === 1 ? 'max-w-[18.67rem] grid-cols-2' : 'max-w-md grid-cols-3'}`}>
-            <VideoCard video={style.examples.original.video} poster={style.examples.original.poster} label={c.hero.original} credit={style.examples.original.credit} />
+            <VideoCard eager video={style.examples.original.video} poster={style.examples.original.poster} label={c.hero.original} credit={style.examples.original.credit} />
             {style.examples.aiVersions.map((v) => (
               <VideoCard
                 key={v.video}
+                eager
                 video={v.video}
                 poster={v.poster}
                 credit={v.credit}
@@ -224,7 +225,7 @@ function StyleLandingPage({ article }: { article: Article }) {
               {c.common.lastUpdated}: <time dateTime={article.updatedAt}>{formatDay(article.updatedAt, locale)}</time>
             </p>
             <p className="text-lg leading-8 text-muted">{text.intro}</p>
-            <Generator styleId={style.id} onStyleChange={setStyleId} />
+            <Generator styleId={style.id} onStyleChange={setStyleId} explicitStyle />
           </div>
           <div className="flex flex-col gap-5 lg:sticky lg:top-24">
             <div
@@ -234,6 +235,7 @@ function StyleLandingPage({ article }: { article: Article }) {
             >
               <VideoCard
                 key={`${style.id}-original`}
+                eager
                 video={style.examples.original.video}
                 poster={style.examples.original.poster}
                 label={c.hero.original}
@@ -242,6 +244,7 @@ function StyleLandingPage({ article }: { article: Article }) {
               {style.examples.aiVersions.map((v) => (
                 <VideoCard
                   key={v.video}
+                  eager
                   video={v.video}
                   poster={v.poster}
                   credit={v.credit}

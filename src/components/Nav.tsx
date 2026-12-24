@@ -12,6 +12,14 @@ export function Nav() {
   const [open, setOpen] = useState(false)
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   useEffect(() => setOpen(false), [pathname])
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [open])
 
   const links = [
     { href: `${lp('/')}#features`, label: c.nav.features },
@@ -22,7 +30,7 @@ export function Nav() {
 
   return (
     <header className="site-header sticky top-0 z-40 border-b border-line bg-bg/85 backdrop-blur">
-      <nav className="container-page flex h-16 items-center justify-between gap-4">
+      <nav className="container-page flex h-16 items-center justify-between gap-2 sm:gap-4">
         <Logo />
         <div className="hidden items-center gap-10 md:flex">
           {links.map((link) => (
@@ -31,7 +39,7 @@ export function Nav() {
             </a>
           ))}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-0 sm:gap-1.5">
           <LanguageSwitcher />
           <ThemeToggle />
           <div className="hidden md:block">
@@ -39,7 +47,7 @@ export function Nav() {
           </div>
           <button
             type="button"
-            className="grid size-9 place-items-center rounded-full hover:bg-bg-soft md:hidden"
+            className="grid size-11 place-items-center rounded-full hover:bg-bg-soft md:hidden"
             aria-label={c.nav.menu}
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
@@ -77,14 +85,28 @@ function AccountButton() {
     const close = (event: MouseEvent) => {
       if (!ref.current?.contains(event.target as Node)) setOpen(false)
     }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
     document.addEventListener('mousedown', close)
-    return () => document.removeEventListener('mousedown', close)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', escape)
+    }
   }, [open])
 
-  if (loading) return <span className="inline-block h-9 w-20" aria-hidden />
+  // 加载态先展示视觉占位但不输出 nav-sign-in，待客户端水合与会话就绪后再渲染真实链接
+  if (loading) {
+    return (
+      <span className="eyebrow inline-block px-2.5 py-2.5 opacity-60" aria-hidden>
+        {c.nav.signIn}
+      </span>
+    )
+  }
   if (!user) {
     return (
-      <LocalLink to="/sign-in" className="eyebrow px-2 py-2 hover:text-accent-text" data-testid="nav-sign-in">
+      <LocalLink to="/sign-in" className="eyebrow px-2.5 py-2.5 hover:text-accent-text" data-testid="nav-sign-in">
         {c.nav.signIn}
       </LocalLink>
     )
@@ -156,7 +178,7 @@ export function ThemeToggle() {
     setTheme(next)
   }
   return (
-    <button type="button" onClick={toggle} aria-label={c.nav.toggleTheme} className="grid size-9 place-items-center rounded-full hover:bg-bg-soft">
+    <button type="button" onClick={toggle} aria-label={c.nav.toggleTheme} className="grid size-11 place-items-center rounded-full hover:bg-bg-soft">
       {theme === 'dark' ? <Moon className="size-4.5" /> : <Sun className="size-4.5" />}
     </button>
   )
@@ -212,7 +234,7 @@ export function LanguageSwitcher() {
         aria-label={c.nav.language}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="grid size-9 place-items-center rounded-full hover:bg-bg-soft"
+        className="grid size-11 place-items-center rounded-full hover:bg-bg-soft"
       >
         <Languages className="size-4.5" />
       </button>

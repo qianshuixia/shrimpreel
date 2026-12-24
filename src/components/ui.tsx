@@ -40,8 +40,8 @@ export function LogoMark({ className = 'size-9 text-sm' }: { className?: string 
 
 export function Logo() {
   return (
-    <LocalLink to="/" className="flex items-center gap-2.5">
-      <LogoMark />
+    <LocalLink to="/" className="flex min-w-0 shrink-0 items-center gap-2 sm:gap-2.5">
+      <LogoMark className="size-8 text-sm sm:size-9" />
       <span className="brand-name">{site.brandName}</span>
     </LocalLink>
   )

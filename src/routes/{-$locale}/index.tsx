@@ -41,24 +41,34 @@ function Home() {
   const [styleId, setStyleId] = useState<string>(search.style ?? featuredStyle.id)
   const style = findStyle(styleId) ?? featuredStyle
   const styleCopy = (id: string) => c.styles[id as keyof typeof c.styles]
+  const formatCredit = (credit?: string) => {
+    if (!credit) return credit
+    if (credit === 'AI demo · fictional person') return c.common.aiDemoCredit
+    if (credit === 'AI demo · fictional people') return c.common.aiDemoCreditPlural
+    return credit
+  }
+  const jumpToStyle = (id: string) => {
+    setStyleId(id)
+    const behavior: ScrollBehavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    document.getElementById('create')?.scrollIntoView({ behavior, block: 'start' })
+  }
   return (
     <>
-      {/* Hero：左侧生成器，右侧吸顶展示原版 vs AI 版对比，避免多风格时右侧大面积留白 */}
+      {/* Hero：桌面端左生成器 + 右吸顶成品对比；移动端通过 Grid 行列定位让成品对比紧跟标题露出首屏，再进入生成器 */}
       <section className="relative overflow-x-clip">
         <div className="hero-glow pointer-events-none absolute inset-0" aria-hidden />
         <HolidaySnow />
-        <div className="container-page relative grid items-start gap-10 py-10 lg:grid-cols-[minmax(0,440px)_1fr] lg:gap-14 lg:py-12">
-          <div className="space-y-5" id="create">
-            <h1 className="font-display text-5xl leading-[1.04] tracking-tight sm:text-6xl">{c.hero.title}</h1>
-            <p className="text-lg leading-8 text-muted">{c.hero.subtitle}</p>
-            <Generator styleId={style.id} onStyleChange={setStyleId} />
+        <div className="container-page relative grid items-start gap-8 py-8 lg:grid-cols-[minmax(0,440px)_1fr] lg:gap-x-14 lg:gap-y-5 lg:py-12">
+          <div className="min-w-0 space-y-4 lg:col-start-1 lg:row-start-1">
+            <h1 className="font-display text-4xl leading-[1.06] tracking-tight sm:text-5xl lg:text-6xl">{c.hero.title}</h1>
+            <p className="text-base leading-7 text-muted sm:text-lg sm:leading-8">{c.hero.subtitle}</p>
           </div>
-          <div className="flex flex-col gap-5 lg:sticky lg:top-24">
+          <div className="flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-24 lg:gap-5">
             <span className="chip w-fit">
               <Flame className="size-4 text-accent" /> {c.hero.badge}
             </span>
             {STYLES.length > 1 ? (
-              <div role="tablist" aria-label={c.generator.stepStyle} className="flex flex-wrap gap-2">
+              <div role="tablist" aria-label={c.generator.stepStyle} className="flex flex-nowrap gap-2 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible lg:pb-0">
                 {DISPLAY_STYLES.map((s) => {
                   const active = s.id === style.id
                   return (
@@ -81,7 +91,7 @@ function Home() {
                         setStyleId(next.id)
                         document.getElementById(`hero-tab-${next.id}`)?.focus()
                       }}
-                      className={`rounded-full px-4 py-1.5 text-sm font-semibold transition ${
+                      className={`shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-sm font-semibold transition ${
                         active
                           ? 'bg-(--tab-active-bg,var(--ink)) text-(--tab-active-fg,var(--ink-fg)) shadow-sm'
                           : 'bg-bg-soft text-muted ring-1 ring-line hover:text-fg'
@@ -98,13 +108,21 @@ function Home() {
               className={`grid gap-3 sm:gap-4 ${style.examples.aiVersions.length === 1 ? 'mx-auto w-full max-w-[500px] grid-cols-2' : 'grid-cols-3'}`}
               {...(STYLES.length > 1 ? { id: 'hero-panel', role: 'tabpanel', 'aria-labelledby': `hero-tab-${style.id}` } : {})}
             >
-              <VideoCard key={`${style.id}-original`} video={style.examples.original.video} poster={style.examples.original.poster} label={c.hero.original} credit={style.examples.original.credit} />
+              <VideoCard
+                key={`${style.id}-original`}
+                eager
+                video={style.examples.original.video}
+                poster={style.examples.original.poster}
+                label={c.hero.original}
+                credit={formatCredit(style.examples.original.credit)}
+              />
               {style.examples.aiVersions.map((v) => (
                 <VideoCard
                   key={v.video}
+                  eager
                   video={v.video}
                   poster={v.poster}
-                  credit={v.credit}
+                  credit={formatCredit(v.credit)}
                   label={
                     <>
                       <Sparkles className="size-3" /> {c.hero.aiVersion}
@@ -129,6 +147,9 @@ function Home() {
                 {c.articles.howTo.title} <ArrowRight className="size-4" />
               </LocalLink>
             </div>
+          </div>
+          <div className="min-w-0 scroll-mt-20 lg:col-start-1 lg:row-start-2" id="create">
+            <Generator styleId={style.id} onStyleChange={setStyleId} explicitStyle={Boolean(search.style)} />
           </div>
         </div>
       </section>
@@ -271,16 +292,21 @@ function Home() {
                 const s = DISPLAY_STYLES[0]!
                 return (
                   <div key={s.id} className="card space-y-3 p-5" data-testid={`made-with-${s.id}`}>
-                    <p className="text-sm">
-                      {styleLandingArticle(s.id) ? (
-                        <LocalLink to={`/${styleLandingArticle(s.id)!.slug}`} className="font-semibold hover:text-accent-text" data-testid={`made-with-link-${s.id}`}>
-                          {styleCopy(s.id).name}
-                        </LocalLink>
-                      ) : (
-                        <span className="font-semibold">{styleCopy(s.id).name}</span>
-                      )}
-                      <span className="text-muted"> · {styleCopy(s.id).tagline}</span>
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                      <p>
+                        {styleLandingArticle(s.id) ? (
+                          <LocalLink to={`/${styleLandingArticle(s.id)!.slug}`} className="font-semibold hover:text-accent-text" data-testid={`made-with-link-${s.id}`}>
+                            {styleCopy(s.id).name}
+                          </LocalLink>
+                        ) : (
+                          <span className="font-semibold">{styleCopy(s.id).name}</span>
+                        )}
+                        <span className="text-muted"> · {styleCopy(s.id).tagline}</span>
+                      </p>
+                      <button type="button" onClick={() => jumpToStyle(s.id)} className="text-xs font-semibold text-accent-text hover:underline">
+                        {c.madeWith.tryStyle} →
+                      </button>
+                    </div>
                     <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4">
                       <figure>
                         <img src={s.examples.madeWith.photo} alt={c.alt.inputPhoto} loading="lazy" className="aspect-[3/4] w-full rounded-2xl object-cover ring-1 ring-line" />
@@ -299,16 +325,21 @@ function Home() {
             <div className="grid gap-6 md:grid-cols-2">
               {DISPLAY_STYLES.slice(1).map((s) => (
                 <div key={s.id} className="card space-y-3 p-5" data-testid={`made-with-${s.id}`}>
-                  <p className="text-sm">
-                    {styleLandingArticle(s.id) ? (
-                      <LocalLink to={`/${styleLandingArticle(s.id)!.slug}`} className="font-semibold hover:text-accent-text" data-testid={`made-with-link-${s.id}`}>
-                        {styleCopy(s.id).name}
-                      </LocalLink>
-                    ) : (
-                      <span className="font-semibold">{styleCopy(s.id).name}</span>
-                    )}
-                    <span className="text-muted"> · {styleCopy(s.id).tagline}</span>
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <p>
+                      {styleLandingArticle(s.id) ? (
+                        <LocalLink to={`/${styleLandingArticle(s.id)!.slug}`} className="font-semibold hover:text-accent-text" data-testid={`made-with-link-${s.id}`}>
+                          {styleCopy(s.id).name}
+                        </LocalLink>
+                      ) : (
+                        <span className="font-semibold">{styleCopy(s.id).name}</span>
+                      )}
+                      <span className="text-muted"> · {styleCopy(s.id).tagline}</span>
+                    </p>
+                    <button type="button" onClick={() => jumpToStyle(s.id)} className="text-xs font-semibold text-accent-text hover:underline">
+                      {c.madeWith.tryStyle} →
+                    </button>
+                  </div>
                   <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-4">
                     <figure>
                       <img src={s.examples.madeWith.photo} alt={c.alt.inputPhoto} loading="lazy" className="aspect-[3/4] w-full rounded-2xl object-cover ring-1 ring-line" />

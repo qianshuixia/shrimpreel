@@ -34,6 +34,7 @@ const QUERIES = {
     FROM uploads WHERE user_id = ?1 ORDER BY created_at`,
   generations: `SELECT id, template_id AS templateId, duration_id AS durationId, duration_seconds AS durationSeconds,
       credits_cost AS creditsCost, upload_id AS uploadId, second_upload_id AS secondUploadId, status, error_code AS errorCode, refunded,
+      consent_at AS consentAt, consent_text AS consentText,
       created_at AS createdAt, completed_at AS completedAt, expired_at AS expiredAt, removed_at AS removedAt,
       share_id AS shareId, shared_at AS sharedAt
     FROM generations WHERE user_id = ?1 ORDER BY created_at`,

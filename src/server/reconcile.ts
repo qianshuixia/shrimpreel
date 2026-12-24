@@ -52,14 +52,15 @@ const SWEEP_MIN_AGE_MINUTES = 10
 const SWEEP_MAX_AGE_HOURS = 24 // 超过 24 小时的 pending 订单由定时任务取消（迟到的 webhook 仍会入账）
 const SWEEP_BATCH = 10 // 每轮最多查 10 单：Dodo 每单 2 个子请求，控制在 Workers 子请求额度内
 
-// Cron：创建 10 分钟到 24 小时之间、仍是 pending 的订单逐个查单。指数退避：订单年龄比上次查单时翻倍才再查，
+// Cron：创建 10 分钟到 24 小时之间、仍未成单（pending 或尚无付款凭证的 failed）的订单逐个查单。指数退避：订单年龄比上次查单时翻倍才再查，
 // 一单最多查约 8 次（10、20、40 分钟……约 21 小时）。userId 只给本地 e2e 用，把扫描范围限定到测试用户
 export async function reconcilePendingOrders(env: Env, options: { now?: number; userId?: string } = {}) {
   const now = options.now ?? Date.now()
   const nowIsoString = new Date(now).toISOString()
   const rows = await env.DB.prepare(
     `SELECT * FROM orders o
-     WHERE o.status = 'pending' AND o.created_at <= ?1 AND o.created_at > ?2 AND (?4 IS NULL OR o.user_id = ?4)
+     WHERE (o.status = 'pending' OR (o.status = 'failed' AND o.provider_payment_id IS NULL))
+       AND o.created_at <= ?1 AND o.created_at > ?2 AND (?4 IS NULL OR o.user_id = ?4)
        AND o.provider_session_id IS NOT NULL
        AND (o.last_reconciled_at IS NULL
          OR julianday(?3) - julianday(o.created_at) >= 2 * (julianday(o.last_reconciled_at) - julianday(o.created_at)))

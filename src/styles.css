@@ -199,6 +199,11 @@
     -webkit-font-smoothing: antialiased;
     scroll-behavior: smooth;
   }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
   body {
     font-family: var(--font-sans);
     min-height: 100vh;
@@ -224,7 +229,7 @@
     @apply text-xs font-medium tracking-[0.28em] uppercase;
   }
   .brand-name {
-    @apply font-mono text-lg font-bold tracking-[0.12em] uppercase;
+    @apply whitespace-nowrap font-mono text-sm font-bold tracking-[0.06em] uppercase sm:text-lg sm:tracking-[0.12em];
   }
   /* Tailwind 4 的 @apply 不能引用自定义类，按钮基础样式用并列选择器共享；放在 components 层，页面上的 px-3 等工具类可覆盖 */
   .btn,
@@ -246,7 +251,7 @@
     @apply rounded-(--card-radius) border border-line bg-card;
   }
   .input {
-    @apply w-full rounded-(--field-radius) border border-line bg-card px-3.5 py-2.5 text-sm text-fg outline-none placeholder:text-muted focus:border-fg;
+    @apply w-full rounded-(--field-radius) border border-line bg-card px-3.5 py-2.5 text-base text-fg outline-none placeholder:text-muted focus:border-fg sm:text-sm;
   }
   .chip {
     @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-3.5 py-1.5 text-sm;
@@ -328,7 +333,7 @@
 }
 [data-skin='holiday'] .brand-name {
   font-family: var(--font-display-family);
-  font-size: 1.25rem;
+  font-size: clamp(0.95rem, 4vw, 1.25rem);
   font-weight: 400;
   font-synthesis: none;
   letter-spacing: 0;

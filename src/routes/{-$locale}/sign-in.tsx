@@ -33,6 +33,13 @@ function SignInPage() {
   const [email, setEmail] = useState('demo@example.com')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(search.error ?? null)
+  const [inAppBrowser, setInAppBrowser] = useState(false)
+
+  useEffect(() => {
+    const ua = navigator.userAgent || ''
+    // TikTok、Instagram、Facebook、Line、WeChat 等内置 WebView 常拒绝 Google OAuth
+    setInAppBrowser(/musical_ly|BytedanceWebview|TikTok|Instagram|FBAN|FBAV|MicroMessenger|Line\//i.test(ua))
+  }, [])
 
   useEffect(() => {
     if (user) void navigate({ href: redirect })
@@ -60,6 +67,12 @@ function SignInPage() {
           <h1 className="font-display text-3xl">{t.title}</h1>
           <p className="text-sm text-muted">{t.body}</p>
         </div>
+        {inAppBrowser ? (
+          <div role="alert" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-left text-xs leading-5" data-testid="in-app-browser-warning">
+            <p className="font-semibold text-fg">{t.inAppBrowserTitle}</p>
+            <p className="mt-1 text-muted">{t.inAppBrowserBody}</p>
+          </div>
+        ) : null}
         {loading ? (
           <Spinner className="mx-auto size-5" />
         ) : config?.googleClientId ? (

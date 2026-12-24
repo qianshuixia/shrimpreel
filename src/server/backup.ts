@@ -237,6 +237,11 @@ export async function backupDatabase(env: Env, now = new Date(), multipartPartBy
     throw error
   }
 
+  const deleted = await pruneOldBackups(env, now)
+  return { key, tables: stats.tables, rows: stats.rows, bytes: totalBytes, deleted }
+}
+
+export async function pruneOldBackups(env: Env, now = new Date()) {
   const cutoff = backupKey(dayOf(new Date(now.getTime() - BACKUP_RETENTION_DAYS * 86400_000)))
   const deleted: string[] = []
   let cursor: string | undefined
@@ -247,22 +252,26 @@ export async function backupDatabase(env: Env, now = new Date(), multipartPartBy
     cursor = page.truncated ? page.cursor : undefined
   } while (cursor)
   if (deleted.length) await env.MEDIA.delete(deleted)
-  return { key, tables: stats.tables, rows: stats.rows, bytes: totalBytes, deleted }
+  return deleted
 }
 
-// Cron 入口：当天已有备份就跳过；失败记日志并按天给管理员发一次告警
+// Cron 入口：当天已有备份就跳过；失败记日志并按天给管理员发一次告警，且仍清理过期旧备份避免存储无限增长
 export async function runDailyBackup(env: Env, now = new Date()) {
   const day = dayOf(now)
   if (await env.MEDIA.head(backupKey(day))) return null
   const attemptsKey = `backup:d1:attempts:${day}`
   const attempts = Number((await env.KV.get(attemptsKey)) ?? 0)
-  if (attempts >= MAX_ATTEMPTS_PER_DAY) return null
+  if (attempts >= MAX_ATTEMPTS_PER_DAY) {
+    await pruneOldBackups(env, now).catch((err) => console.error('[backup] prune failed', err))
+    return null
+  }
   await env.KV.put(attemptsKey, String(attempts + 1), { expirationTtl: 2 * 86400 })
   try {
     const summary = await backupDatabase(env, now)
     console.log('[backup] d1', JSON.stringify(summary))
     return summary
   } catch (error) {
+    await pruneOldBackups(env, now).catch((err) => console.error('[backup] prune failed', err))
     const message = error instanceof Error ? error.message : String(error)
     console.error('[alert] d1 backup failed', message)
     if (attempts + 1 >= MAX_ATTEMPTS_PER_DAY) {

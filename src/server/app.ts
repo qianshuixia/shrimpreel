@@ -15,7 +15,7 @@ import { clawbackStatements, expireStatements, ledgerStatements } from './credit
 import { consentText } from './consent'
 import { CSP_REPORT_PATH, summarizeCspReports } from './csp'
 import { exchangeGoogleCode, googleAuthRedirect, googleClientId, googleOAuthConfig, verifyGoogleIdToken } from './google'
-import { publicGeneration, publicOrder, rateLimit, readJson, requireUser, pageParams } from './http'
+import { publicGeneration, publicOrder, rateLimit, readJson, readTextBounded, requireUser, pageParams } from './http'
 import { enqueueJob, failGeneration, handleDeadLetter, handleVideoJob } from './jobs'
 import { handoffRoutes } from './handoff'
 import { jobToken, readImageFile, readUploadForm, serveR2Object, verifyUploadSignature } from './media'
@@ -47,7 +47,7 @@ import {
 import { createTakedown, isBlockedMedia, parseTakedown, type TakedownInput } from './takedown'
 import { turnstileSiteKey, verifyTurnstile } from './turnstile'
 import type { AppContext, GenerationRow, OrderRow, UploadRow, UserRow } from './types'
-import { ApiError, constantTimeEqual, createId, isCheckConstraintError, isProduction, nowIso, randomToken, sha256Hex } from './util'
+import { ApiError, constantTimeEqual, createId, isCheckConstraintError, isProduction, isUniqueConstraintError, nowIso, randomToken, sha256Hex } from './util'
 import { videoProviderIdForStyle } from './video'
 import { videoModelName } from './video/model-name'
 
@@ -288,7 +288,15 @@ app.post('/api/generations', async (c) => {
   const settings = await getSettings(c.env)
   assertOpen(settings, user)
   await rateLimit(c.env.GENERATE_LIMITER, user.id)
-  const body = await readJson<{ uploadId: string; uploadIds: unknown; durationId: string; styleId?: string; mockOutcome: string; locale: string; consent: unknown }>(c)
+  const body = await readJson<{ uploadId: string; uploadIds: unknown; durationId: string; styleId?: string; mockOutcome: string; locale: string; consent: unknown; clientRequestId?: string }>(c)
+  const rawReqId = typeof body.clientRequestId === 'string' ? body.clientRequestId.trim() : ''
+  const clientRequestId = rawReqId && /^[\w-]{8,64}$/.test(rawReqId) ? rawReqId : null
+  if (clientRequestId) {
+    const existing = await c.env.DB.prepare('SELECT * FROM generations WHERE user_id = ? AND client_request_id = ?')
+      .bind(user.id, clientRequestId)
+      .first<GenerationRow>()
+    if (existing) return c.json({ generation: publicGeneration(existing) }, 200)
+  }
   // 生成前必须同意（照片是本人或已获许可、对方成年）：服务端留存同意时间和当时的文案原文
   if (body.consent !== true) throw new ApiError(400, 'consent_required')
   // 不带 styleId 用默认风格；带了但不存在报错，不悄悄换风格
@@ -334,10 +342,10 @@ app.post('/api/generations', async (c) => {
       db
         .prepare(
           `INSERT INTO generations (id, user_id, template_id, duration_id, duration_seconds, credits_cost, upload_id,
-           second_upload_id, status, provider, provider_meta, created_at, updated_at, consent_at, consent_text)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`,
+           second_upload_id, status, provider, provider_meta, client_request_id, created_at, updated_at, consent_at, consent_text)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(id, user.id, style.id, duration.id, duration.seconds, duration.credits, upload.id, secondUpload?.id ?? null, providerId, meta, now, now, now, consent),
+        .bind(id, user.id, style.id, duration.id, duration.seconds, duration.credits, upload.id, secondUpload?.id ?? null, providerId, meta, clientRequestId, now, now, now, consent),
       ...ledgerStatements(db, {
         userId: user.id,
         delta: -duration.credits,
@@ -348,6 +356,13 @@ app.post('/api/generations', async (c) => {
       ...dailyCapGuard(db, cap, now),
     ])
   } catch (error) {
+    if (clientRequestId && isUniqueConstraintError(error)) {
+      const existing = await db
+        .prepare('SELECT * FROM generations WHERE user_id = ? AND client_request_id = ?')
+        .bind(user.id, clientRequestId)
+        .first<GenerationRow>()
+      if (existing) return c.json({ generation: publicGeneration(existing) }, 200)
+    }
     // 余额断言和每日上限断言都是 CHECK 失败：回滚后按当天的任务数区分
     if (isCheckConstraintError(error)) {
       if (cap > 0 && (await generationsToday(db, now)) >= cap) throw new ApiError(429, 'daily_limit')
@@ -397,7 +412,7 @@ app.get('/api/generations/:id/video', async (c) => {
   const download = c.req.query('download') === '1'
   // 文件名标明 AI 生成，并带上 id：二次传播后被举报时可直接定位
   return serveR2Object(c.env.MEDIA, row.output_r2_key, c.req.raw, {
-    cacheControl: 'private, max-age=3600',
+    cacheControl: 'private, no-cache',
     downloadName: download ? `${site.brandName.replace(/\s+/g, '-').toLowerCase()}-ai-video-${row.id}.mp4` : undefined,
   })
 })
@@ -830,15 +845,17 @@ app.post('/api/t/visit', async (c) => {
 
 // ---------- Webhooks ----------
 
+const WEBHOOK_MAX_BYTES = 1024 * 1024
+
 app.post('/api/webhooks/waffo', async (c) => {
-  const raw = await c.req.text()
+  const raw = await readTextBounded(c.req.raw, WEBHOOK_MAX_BYTES)
   const payload = await verifyWaffoWebhook(raw, c.req.header('x-waffo-signature'), waffoEnvironment(c.env))
   const result = await processPaymentEvent(c.env, 'waffo', normalizeWaffoEvent(payload), raw)
   return c.json({ received: true, ...result })
 })
 
 app.post('/api/webhooks/dodo', async (c) => {
-  const raw = await c.req.text()
+  const raw = await readTextBounded(c.req.raw, WEBHOOK_MAX_BYTES)
   const payload = await verifyDodoWebhook(raw, c.req.raw.headers, c.env.DODO_WEBHOOK_SECRET)
   const result = await processPaymentEvent(c.env, 'dodo', normalizeDodoEvent(payload), raw)
   return c.json({ received: true, ...result })
@@ -846,7 +863,7 @@ app.post('/api/webhooks/dodo', async (c) => {
 
 // 付款类事件验签后用固定 API 版本重新取对象（取不到 Stripe 时返回 502，Stripe 会重试），不受 webhook 端点 API 版本影响
 app.post('/api/webhooks/stripe', async (c) => {
-  const raw = await c.req.text()
+  const raw = await readTextBounded(c.req.raw, WEBHOOK_MAX_BYTES)
   const payload = await verifyStripeWebhook(raw, c.req.header('stripe-signature'), c.env.STRIPE_WEBHOOK_SECRET, c.env.STRIPE_ENVIRONMENT)
   const result = await processPaymentEvent(c.env, 'stripe', normalizeStripeEvent(await expandStripeEvent(c.env, payload)), raw)
   return c.json({ received: true, ...result })
@@ -1091,7 +1108,7 @@ app.get('/media/shares/:shareId/:file{video|poster\\.jpg}', async (c) => {
   if (row.removed_at || row.expired_at || row.status !== 'succeeded' || !row.output_r2_key) return c.text('Gone', 410)
   const key = c.req.param('file') === 'video' ? row.output_r2_key : row.share_poster_key
   if (!key) return c.text('Not found', 404)
-  const response = await serveR2Object(c.env.MEDIA, key, c.req.raw, { cacheControl: 'public, max-age=300' })
+  const response = await serveR2Object(c.env.MEDIA, key, c.req.raw, { cacheControl: 'no-cache' })
   response.headers.set('X-Robots-Tag', 'noindex')
   return response
 })

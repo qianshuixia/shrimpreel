@@ -189,3 +189,30 @@ describe('saveConsent', () => {
     expect(env.appended).toEqual([])
   })
 })
+
+describe('敏感路径与 URL fragment 防泄露', () => {
+  it('GA4 剥离 URL fragment，并在 /phone-upload（含语言前缀）彻底停载', () => {
+    const withHash = browser('granted', 'https://example.test/pricing?email=a%40b.com#secret-token', 'granted')
+    withHash.run(ga4BootstrapScript(GA4_ID))
+    const configCall = calls(withHash.context.window.dataLayer as IArguments[]).find((entry) => entry[0] === 'config')
+    expect(configCall?.[2]).toEqual({ page_location: 'https://example.test/pricing' })
+
+    for (const url of ['https://example.test/phone-upload#handoff-secret', 'https://example.test/zh/phone-upload#handoff-secret']) {
+      const env = browser('granted', url, 'granted')
+      env.run(ga4BootstrapScript(GA4_ID))
+      expect(env.appended).toEqual([])
+      expect(env.context.window.dataLayer).toBeUndefined()
+    }
+  })
+
+  it('Clarity 排除 /admin、/dashboard、/checkout、/phone-upload、/v/ 等隐私与交易路径', () => {
+    for (const path of ['/admin', '/dashboard', '/zh/dashboard/billing', '/checkout/success', '/phone-upload#tok', '/v/abc1234567890123']) {
+      const env = browser('granted', `https://example.test${path}`, 'granted')
+      env.run(clarityBootstrapScript('clarity-id', 'example.test'))
+      expect(env.appended, path).toEqual([])
+    }
+    const pub = browser('granted', 'https://example.test/pricing', 'granted')
+    pub.run(clarityBootstrapScript('clarity-id', 'example.test'))
+    expect(pub.appended).toHaveLength(1)
+  })
+})

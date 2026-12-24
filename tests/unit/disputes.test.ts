@@ -13,6 +13,7 @@ const notified = vi.hoisted(() => ({ disputes: [] as Array<Record<string, unknow
 const refunds = vi.hoisted(() => ({
   calls: [] as unknown[],
   cancellations: [] as SubscriptionRef[],
+  status: 'succeeded' as 'succeeded' | 'pending',
   fail: null as null | { status: number; message: string },
 }))
 vi.mock('#/server/notifications', () => ({
@@ -31,7 +32,7 @@ vi.mock('#/server/payments', async () => {
             async refund(input: RefundRequest) {
               refunds.calls.push(input)
               if (refunds.fail) throw new ApiError(refunds.fail.status, 'payment_provider_conflict', refunds.fail.message)
-              return { refundId: 're_1', status: 'pending' }
+              return { refundId: 're_1', status: refunds.status }
             },
             async cancelSubscription(sub: SubscriptionRef) {
               refunds.cancellations.push(sub)
@@ -405,6 +406,20 @@ describe('争议入账', () => {
       })
       expect(balance()).toBe(0)
       expect(order(id)).toMatchObject({ status: 'refunded', refunded_credits: 100 })
+    })
+
+    it('欺诈预警退款返回 pending 时不提前将本地订单标为 refunded，等待 succeeded 回调确认', async () => {
+      const id = await paidOrder()
+      refunds.status = 'pending'
+      try {
+        const res = await process({ kind: 'fraud_warning', eventId: 'w_pending', eventType: 'mock.fraud_warning', orderId: id, providerPaymentId: `pay_${id}` })
+        expect(res).toMatchObject({ status: 'processed', orderId: id })
+        expect(res.note).toContain('pending')
+        expect(order(id)).toMatchObject({ status: 'paid', refunded_amount_cents: 0, refunded_credits: 0 })
+        expect(balance()).toBe(100)
+      } finally {
+        refunds.status = 'succeeded'
+      }
     })
   })
 })

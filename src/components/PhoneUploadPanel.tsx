@@ -7,6 +7,17 @@ import { ErrorText, Spinner } from './ui'
 const POLL_MS = 2000
 const EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
 
+// 串行化 /api/handoff 创建请求：确保首个响应的 Set-Cookie(handoff_sid) 落地后再发后续请求，
+// 避免 React StrictMode 双挂载或双人模式并行打开面板时互相覆盖桌面 Cookie 导致 /take 403
+let createHandoffChain: Promise<unknown> = Promise.resolve()
+function createHandoffSession() {
+  const run = createHandoffChain
+    .catch(() => {})
+    .then(() => api<{ token: string; takeToken: string; expiresInMs: number }>('/api/handoff', { method: 'POST', json: {} }))
+  createHandoffChain = run
+  return run
+}
+
 function clock(ms: number) {
   const total = Math.max(0, Math.ceil(ms / 1000))
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
@@ -17,7 +28,7 @@ function clock(ms: number) {
 export function PhoneUploadPanel({ onPhoto, onClose }: { onPhoto: (file: File) => void; onClose: () => void }) {
   const g = useContent().generator
   const lp = useLocalePath()
-  const [session, setSession] = useState<{ token: string; expiresAt: number } | null>(null)
+  const [session, setSession] = useState<{ token: string; takeToken: string; expiresAt: number } | null>(null)
   const [round, setRound] = useState(0)
   const [expired, setExpired] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -32,9 +43,9 @@ export function PhoneUploadPanel({ onPhoto, onClose }: { onPhoto: (file: File) =
     setSession(null)
     setExpired(false)
     setError(null)
-    api<{ token: string; expiresInMs: number }>('/api/handoff', { method: 'POST', json: {} })
+    createHandoffSession()
       .then((data) => {
-        if (!cancelled) setSession({ token: data.token, expiresAt: Date.now() + data.expiresInMs })
+        if (!cancelled) setSession({ token: data.token, takeToken: data.takeToken, expiresAt: Date.now() + data.expiresInMs })
       })
       .catch((err) => {
         if (!cancelled) setError(errorCode(err))
@@ -54,7 +65,7 @@ export function PhoneUploadPanel({ onPhoto, onClose }: { onPhoto: (file: File) =
         const response = await fetch('/api/handoff/take', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: session!.token }),
+          body: JSON.stringify({ token: session!.token, takeToken: session!.takeToken }),
           credentials: 'same-origin',
           signal: controller.signal,
         })
@@ -64,7 +75,7 @@ export function PhoneUploadPanel({ onPhoto, onClose }: { onPhoto: (file: File) =
           callbacks.current.onClose()
           return
         }
-        if (response.status === 410) return setExpired(true)
+        if (response.status === 410 || response.status === 403) return setExpired(true)
       } catch (err) {
         if (controller.signal.aborted) return
         console.warn('phone upload poll failed', err)

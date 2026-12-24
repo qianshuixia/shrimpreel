@@ -22,16 +22,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
 
   const refresh = useCallback(async () => {
-    try {
-      const data = await api<{ user: PublicUser | null; config: ClientConfig; oneTapNonce?: string | null }>('/api/me')
-      setUser(data.user)
-      setConfig(data.config)
-      setOneTapNonce(data.oneTapNonce ?? null)
-    } catch (error) {
-      console.error('session load failed', error)
-    } finally {
-      setLoading(false)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const data = await api<{ user: PublicUser | null; config: ClientConfig; oneTapNonce?: string | null }>('/api/me')
+        setUser(data.user)
+        setConfig(data.config)
+        setOneTapNonce(data.oneTapNonce ?? null)
+        break
+      } catch (error) {
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 600))
+          continue
+        }
+        console.error('session load failed', error)
+      }
     }
+    setLoading(false)
   }, [])
 
   const signOut = useCallback(async () => {
@@ -93,7 +99,9 @@ type GoogleId = {
 function GoogleOneTap({ clientId, initialNonce, onSignedIn }: { clientId: string; initialNonce: string | null; onSignedIn: () => Promise<void> }) {
   const initialNonceRef = useRef(initialNonce)
   useEffect(() => {
-    if (location.pathname.startsWith('/admin') || location.pathname.includes('sign-in')) return
+    // 仅在首页与价格页触发 One Tap，避免在文章、指南、分享页、手机传图页和后台打扰低意向访客
+    const p = location.pathname.replace(/^\/[a-z]{2}(?:-[a-z]{2})?(?=\/|$)/i, '') || '/'
+    if (p !== '/' && p !== '/pricing') return
     let cancelled = false
     let nonce: Promise<string | null> | null = null
     const start = async () => {

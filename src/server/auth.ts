@@ -25,6 +25,10 @@ export async function loadSessionUser(c: Context<AppContext>): Promise<UserRow |
     .bind(id, nowIso())
     .first<UserRow>()
   if (!user || user.status !== 'active') return null
+  // 只要环境声明了 ADMIN_EMAILS（包含显式清空为 ""），不在名单内的管理员立即收回运行时权限
+  if (user.role === 'admin' && typeof c.env.ADMIN_EMAILS === 'string' && !isAdminEmail(c.env, user.email)) {
+    return { ...user, role: 'user' }
+  }
   return user
 }
 
@@ -60,7 +64,8 @@ export async function endSession(c: Context<AppContext>) {
 }
 
 export function adminEmails(env: Env) {
-  return env.ADMIN_EMAILS.split(',')
+  return (env.ADMIN_EMAILS ?? '')
+    .split(',')
     .map((item) => item.trim().toLowerCase())
     .filter(Boolean)
 }
@@ -100,7 +105,8 @@ export async function upsertUser(env: Env, profile: SignInProfile): Promise<User
     .bind(profile.googleSub, email)
     .first<UserRow>()
   const now = nowIso()
-  const role = isAdminEmail(env, email) ? 'admin' : undefined
+  const hasAdminConfig = typeof env.ADMIN_EMAILS === 'string'
+  const role = hasAdminConfig ? (isAdminEmail(env, email) ? 'admin' : 'user') : undefined
 
   if (existing) {
     if (existing.status !== 'active') throw new ApiError(403, 'account_disabled')
@@ -108,6 +114,7 @@ export async function upsertUser(env: Env, profile: SignInProfile): Promise<User
       console.warn('sign-in rejected: email bound to another google account', existing.id)
       throw new ApiError(409, 'account_conflict')
     }
+    const demoted = existing.role === 'admin' && role === 'user'
     await db
       .prepare(
         `UPDATE users SET name = COALESCE(?, name), avatar_url = COALESCE(?, avatar_url),
@@ -115,6 +122,7 @@ export async function upsertUser(env: Env, profile: SignInProfile): Promise<User
       )
       .bind(profile.name, profile.picture, profile.googleSub, role ?? null, now, existing.id)
       .run()
+    if (demoted) await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(existing.id).run()
     return (await db.prepare('SELECT * FROM users WHERE id = ?').bind(existing.id).first<UserRow>())!
   }
 
