@@ -8,6 +8,7 @@ interface Env {
   STRIPE_WEBHOOK_SECRET?: string
   PAYMENT_NOTIFY_WEBHOOK_URL?: string
   RESEND_API_KEY?: string
+  SEQUENZY_API_KEY?: string
   POSTPROCESS_URL?: string
   POSTPROCESS_AUTH_TOKEN?: string
   POSTPROCESS_EXPIRES_AT?: string

@@ -1,6 +1,7 @@
 import { site } from '#/config/site'
 import { isEmailTemplate, renderEmail, type EmailTemplate, type TemplateParams } from './email-templates'
 import { createResendMailer } from './resend'
+import { createSequenzyMailer } from './sequenzy'
 import { cleanSecret, createId, nowIso } from './util'
 
 // 交易邮件发件箱（默认 Cloudflare Email Service 的 send_email binding；配了 RESEND_API_KEY 则走 Resend）。
@@ -55,10 +56,10 @@ export interface EmailConfig {
   mailer: Mailer
   from: { email: string; name: string }
   siteUrl: string
-  provider: 'resend' | 'cloudflare'
+  provider: 'resend' | 'sequenzy' | 'cloudflare'
 }
 
-// 配了 RESEND_API_KEY（可选 secret）且 EMAIL_FROM 非空：全部走 Resend。
+// 配了 RESEND_API_KEY（或 SEQUENZY_API_KEY）且 EMAIL_FROM 非空：走对应 API 渠道。
 // 否则用 send_email binding；没配 EMAIL_FROM 或没有 binding：不发信，记录为 skipped（后台可见）
 export function emailConfig(env: Env): EmailConfig | null {
   const from = env.EMAIL_FROM?.trim()
@@ -66,6 +67,8 @@ export function emailConfig(env: Env): EmailConfig | null {
   const base = { from: { email: from, name: site.brandName }, siteUrl: env.SITE_URL }
   const resendKey = cleanSecret(env.RESEND_API_KEY)
   if (resendKey) return { ...base, mailer: createResendMailer(resendKey), provider: 'resend' }
+  const sequenzyKey = cleanSecret(env.SEQUENZY_API_KEY)
+  if (sequenzyKey) return { ...base, mailer: createSequenzyMailer(sequenzyKey), provider: 'sequenzy' }
   if (!env.EMAIL) return null
   return { ...base, mailer: env.EMAIL, provider: 'cloudflare' }
 }
